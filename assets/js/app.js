@@ -348,6 +348,9 @@ function installMapLayers() {
   map.addLayer({ id: "epap-model", type: "fill-extrusion", source: "epap-model", paint: { "fill-extrusion-color": "#e2a53f", "fill-extrusion-height": 0.55, "fill-extrusion-base": 0, "fill-extrusion-opacity": 0.95 } });
   map.addSource("cabida-model", { type: "geojson", data: emptyCollection() });
   map.addSource("parcel-envelope", { type: "geojson", data: emptyCollection() });
+  map.addSource("parcel-setbacks", { type: "geojson", data: emptyCollection() });
+  map.addLayer({ id: "parcel-setbacks", type: "fill", source: "parcel-setbacks",
+    paint: { "fill-color": ["get","color"], "fill-opacity": 0.88 } });
   map.addLayer({ id: "parcel-envelope", type: "fill-extrusion", source: "parcel-envelope",
     paint: { "fill-extrusion-color": "#e4b453", "fill-extrusion-height": ["get","height"] } });
   map.addLayer({
@@ -706,6 +709,7 @@ function renderRetreatCard(feature) {
   $("firstRetreatLabel").textContent = match.fronts.length ? "Frente 1 · Retiro según líneas" : "Retiro frontal según líneas";
   $("retreatSummaryValue").textContent = width != null ? `${width} m` : match.widths.length ? "Por confirmar" : "Sin datos";
   $("retreatLineWidth").textContent = width != null ? String(width) : match.widths.length ? match.widths.join(" / ") : "—";
+  $("retreatLineWidth").style.color = width == null ? "" : ParcelScene.setbackColor(width);
   $("retreatLineNote").textContent = match.status === "none"
     ? "No se encontró una línea de retiro asociable al lote. Verifique el retiro efectivo."
     : match.status === "ambiguous"
@@ -854,13 +858,15 @@ function updateCalculation() {
   const lotArea = featureArea(feature);
   renderBaseHeightFormula(zone, p);
   const activeRoad = state.roadCandidates[ui.roadSelect.value]?.road;
-  const scene = ParcelScene.prepare(feature, activeRoad, roadWidth, retreat, Retiros.forFeature(feature).fronts);
+  const scene = ParcelScene.prepare(feature, activeRoad, roadWidth, retreat, Retiros.forFeature(feature).fronts, state.roadCandidates);
   const sloLimit = SLO.limit(SLO.forFeature(feature));
   if (scene?.fronts.length > 1) {
     const [first,second] = scene.fronts.map(f=>f.match.width);
     $("retreatSummaryValue").textContent = `${first} m · ${second} m`;
     $("retreatLineWidth").textContent = first;
     $("secondRetreatWidth").textContent = second;
+    $("retreatLineWidth").style.color = ParcelScene.setbackColor(first);
+    $("secondRetreatWidth").style.color = ParcelScene.setbackColor(second);
     const conditions = scene.fronts.flatMap((f,i)=>f.match.newOnly ? [`Frente ${i+1} · Solo obra nueva.`] : []);
     $("retreatLineNote").textContent = ["Cada retiro se mide desde su lindero. El cálculo de altura usa el retiro efectivo del frente 1.", ...conditions].join(" ");
   }
@@ -891,6 +897,8 @@ function updateCalculation() {
   const maxHeight = Math.min(baseHeight * heightMultiplier, sloLimit ?? Infinity);
   ParcelScene.update(feature, activeRoad, roadWidth, scene, maxHeight, sloLimit);
   if (!state.modelEditorOpen && scene) {
+    map.getSource("parcel-setbacks")?.setData({type:"FeatureCollection",features:scene.bands
+      .filter(b=>b.rings.length).map(b=>({type:"Feature",geometry:b.geometry,properties:{color:b.color}}))});
     map.getSource("parcel-envelope")?.setData({type:"Feature",geometry:scene.geometry,properties:{height:maxHeight}});
     if (state.ready) map.setFilter("cabida-model", ["!=", ["get","lotId"], String(feature.properties.id)]);
   }
@@ -2328,6 +2336,7 @@ function finishModelDrag() {
 }
 
 function clearMapModel() {
+  map.getSource("parcel-setbacks")?.setData(emptyCollection());
   map.getSource("parcel-envelope")?.setData(emptyCollection());
   if (state.ready) map.setFilter("cabida-model", null);
   if (!state.ready) return;
@@ -2416,6 +2425,7 @@ $("modifyPolygonButton").addEventListener("click", () => {
   if (!state.selectedFeature || state.selectedFeatures.length !== 1) return;
   ParcelScene.close();
   map.getSource("parcel-envelope")?.setData(emptyCollection());
+  map.getSource("parcel-setbacks")?.setData(emptyCollection());
   map.setFilter("cabida-model", null);
   selectModelEditorTab("lot");
   state.modelEditorOpen = true;
