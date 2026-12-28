@@ -171,10 +171,10 @@ const map = new maplibregl.Map({
   bearing: 0,
   minZoom: 12,
   maxZoom: 20,
-  maxPitch: 0,
-  dragRotate: false,
-  pitchWithRotate: false,
-  touchPitch: false,
+  maxPitch: 75,
+  dragRotate: true,
+  pitchWithRotate: true,
+  touchPitch: true,
   canvasContextAttributes: { antialias: true, preserveDrawingBuffer: true },
   style: {
     version: 8,
@@ -201,8 +201,6 @@ const map = new maplibregl.Map({
     }],
   },
 });
-map.touchZoomRotate.disableRotation();
-map.keyboard.disableRotation();
 
 function zoneColor(zone) {
   return Zoning.color(zone, "dus", ZONING_STYLES);
@@ -349,6 +347,9 @@ function installMapLayers() {
   }
   map.addLayer({ id: "epap-model", type: "fill-extrusion", source: "epap-model", paint: { "fill-extrusion-color": "#e2a53f", "fill-extrusion-height": 0.55, "fill-extrusion-base": 0, "fill-extrusion-opacity": 0.95 } });
   map.addSource("cabida-model", { type: "geojson", data: emptyCollection() });
+  map.addSource("parcel-envelope", { type: "geojson", data: emptyCollection() });
+  map.addLayer({ id: "parcel-envelope", type: "fill-extrusion", source: "parcel-envelope",
+    paint: { "fill-extrusion-color": "#e4b453", "fill-extrusion-height": ["get","height"] } });
   map.addLayer({
     id: "cabida-model",
     type: "fill-extrusion",
@@ -567,6 +568,7 @@ function selectFeature(feature, zoom = true, additive = false, range = false) {
   }
 
   if (!state.selectedFeatures.length) {
+    ParcelScene.close();
     $("sloCard").classList.add("is-hidden");
     state.selectedFeature = null;
     state.selectedWall = null;
@@ -690,6 +692,7 @@ function defaultRetreat(feature) {
   const match = Retiros.forFeature(feature);
   if (state.retreatChoices.has(id)) return state.retreatChoices.get(id);
   if (match.status === "matched") return match.width;
+  if (match.fronts.length) return match.fronts[0].width;
   if (match.status === "ambiguous" || match.status === "review") return 0;
   return Number(feature.properties.retiro_frontal) > 0 ? Number(feature.properties.retiro_frontal) : 0;
 }
@@ -699,6 +702,8 @@ function renderRetreatCard(feature) {
   const id = String(feature.properties.id);
   const choice = state.retreatChoices.get(id);
   const width = match.width ?? choice;
+  $("secondRetreatRow").hidden = !match.fronts.length;
+  $("firstRetreatLabel").textContent = match.fronts.length ? "Frente 1 · Retiro según líneas" : "Retiro frontal según líneas";
   $("retreatSummaryValue").textContent = width != null ? `${width} m` : match.widths.length ? "Por confirmar" : "Sin datos";
   $("retreatLineWidth").textContent = width != null ? String(width) : match.widths.length ? match.widths.join(" / ") : "—";
   $("retreatLineNote").textContent = match.status === "none"
@@ -783,6 +788,13 @@ function detectRoads(feature) {
 }
 
 function applyRoadCandidate(index, recalculate = true) {
+  const feature = state.selectedFeature;
+  const fronts = feature && Retiros.forFeature(feature).fronts;
+  if (fronts?.length) {
+    const road = state.roadCandidates[index]?.road;
+    const scene = ParcelScene.prepare(feature, road, Number(road?.properties.ancho_m) || 20, null, fronts);
+    if (scene) ui.retreat.value = scene.fronts[0].match.width;
+  }
   resetRoadHighlight();
   if (index === "manual" || index == null || Number.isNaN(Number(index))) {
     ui.roadWidth.readOnly = false;
@@ -842,9 +854,19 @@ function updateCalculation() {
   const lotArea = featureArea(feature);
   renderBaseHeightFormula(zone, p);
   const activeRoad = state.roadCandidates[ui.roadSelect.value]?.road;
-  ParcelScene.update(feature, activeRoad, roadWidth, retreat, p ? p.heightFactor * (roadWidth + retreat) : null, SLO.limit(SLO.forFeature(feature)));
+  const scene = ParcelScene.prepare(feature, activeRoad, roadWidth, retreat, Retiros.forFeature(feature).fronts);
+  const sloLimit = SLO.limit(SLO.forFeature(feature));
+  if (scene?.fronts.length > 1) {
+    const [first,second] = scene.fronts.map(f=>f.match.width);
+    $("retreatSummaryValue").textContent = `${first} m · ${second} m`;
+    $("retreatLineWidth").textContent = first;
+    $("secondRetreatWidth").textContent = second;
+    const conditions = scene.fronts.flatMap((f,i)=>f.match.newOnly ? [`Frente ${i+1} · Solo obra nueva.`] : []);
+    $("retreatLineNote").textContent = ["Cada retiro se mide desde su lindero. El cálculo de altura usa el retiro efectivo del frente 1.", ...conditions].join(" ");
+  }
 
   if (!p) {
+    ParcelScene.update(feature, activeRoad, roadWidth, scene, null, sloLimit);
     renderHeightBreakdown({ feature, parameters: null });
     state.lastModel = null;
     ui.mapModelHud.classList.add("is-hidden");
@@ -866,9 +888,12 @@ function updateCalculation() {
   const footprintRatio = Math.max(0.05, 1 - p.freeArea / 100);
   const baseHeight = p.heightFactor * (roadWidth + retreat);
   const heightMultiplier = epapEnabled ? clamp(authorizedCe / p.ceBase, 1, 1.4) : 1;
-  const sloCells = SLO.forFeature(feature);
-  const sloLimit = SLO.limit(sloCells);
   const maxHeight = Math.min(baseHeight * heightMultiplier, sloLimit ?? Infinity);
+  ParcelScene.update(feature, activeRoad, roadWidth, scene, maxHeight, sloLimit);
+  if (!state.modelEditorOpen && scene) {
+    map.getSource("parcel-envelope")?.setData({type:"Feature",geometry:scene.geometry,properties:{height:maxHeight}});
+    if (state.ready) map.setFilter("cabida-model", ["!=", ["get","lotId"], String(feature.properties.id)]);
+  }
   renderHeightBreakdown({ feature, parameters: p, roadWidth, retreat, baseHeight, maxHeight });
   const floorsByCe = Math.max(1, Math.floor(authorizedCe / footprintRatio + 1e-7));
   const floorsByHeight = Math.max(1, Math.floor(maxHeight / floorHeight + 1e-7));
@@ -1857,7 +1882,7 @@ function setModelPreviewActive(active) {
         const bounds = geometryBounds(state.selectedFeature.geometry);
         map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], {
           padding: { top: 34, bottom: 38, left: 70, right: 70 }, maxZoom: 19.2,
-          pitch: 0, bearing: 0, duration: 550,
+          pitch: 48, bearing: 0, duration: 550,
         });
       }
     });
@@ -2303,6 +2328,8 @@ function finishModelDrag() {
 }
 
 function clearMapModel() {
+  map.getSource("parcel-envelope")?.setData(emptyCollection());
+  if (state.ready) map.setFilter("cabida-model", null);
   if (!state.ready) return;
   map.getSource("cabida-model")?.setData(emptyCollection());
   map.getSource("epap-model")?.setData(emptyCollection());
@@ -2321,7 +2348,7 @@ function focusFeature(feature, animate = true) {
   map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], {
     padding: { top: 120, bottom: 150, left: 120, right: 120 },
     maxZoom: 18.3,
-    pitch: 0,
+    pitch: feature.properties.cod_lote ? 48 : 0,
     bearing: 0,
     duration: animate ? 900 : 0,
   });
@@ -2335,7 +2362,7 @@ function focusFeatures(features, animate = true) {
   }, [Infinity, Infinity, -Infinity, -Infinity]);
   map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], {
     padding: { top: 120, bottom: 150, left: 120, right: 120 }, maxZoom: 18.3,
-    pitch: 0, bearing: 0, duration: animate ? 900 : 0,
+    pitch: 48, bearing: 0, duration: animate ? 900 : 0,
   });
 }
 
@@ -2387,6 +2414,9 @@ $("roadsVisibility").addEventListener("click", () => {
 });
 $("modifyPolygonButton").addEventListener("click", () => {
   if (!state.selectedFeature || state.selectedFeatures.length !== 1) return;
+  ParcelScene.close();
+  map.getSource("parcel-envelope")?.setData(emptyCollection());
+  map.setFilter("cabida-model", null);
   selectModelEditorTab("lot");
   state.modelEditorOpen = true;
   renderModelEditor();
@@ -2547,7 +2577,8 @@ map.on("mouseup", finishModelDrag);
 window.addEventListener("mouseup", finishModelDrag);
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
-    if (state.modelEditorOpen) closeLotEditor();
+    if (!$("parcelScene").hidden) ParcelScene.close();
+    else if (state.modelEditorOpen) closeLotEditor();
     else {
       setDetailPanel(false);
       setOpacityPanel(false);

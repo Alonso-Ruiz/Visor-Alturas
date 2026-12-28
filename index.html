@@ -52,7 +52,14 @@
           <button id="opacityButton" type="button" title="Controlar transparencia" aria-label="Controlar transparencia" aria-controls="opacityPanel" aria-expanded="false"><i class="fa-solid fa-circle-half-stroke" aria-hidden="true"></i><span>Transparencia</span></button>
           <button id="roadsVisibility" disabled type="button" aria-pressed="true"><i class="fa-solid fa-road" aria-hidden="true"></i><span>Vías</span></button>
         </div>
-        <section id="parcelScene" hidden role="dialog" aria-labelledby="sceneTitle"><header><h2 id="sceneTitle">Modelo del lote</h2><button id="sceneClose" aria-label="Cerrar modelo" type="button">×</button></header><canvas id="sceneCanvas" aria-label="Vista tridimensional del lote"></canvas><footer id="sceneCaption"></footer></section><section id="opacityPanel" class="opacity-popover is-hidden" aria-label="Transparencia del mapa">
+        <section id="parcelScene" hidden role="dialog" aria-labelledby="sceneTitle">
+          <header><h2 id="sceneTitle">Modelo del lote</h2><div class="scene-controls">
+            <button id="sceneZoomOut" aria-label="Alejar modelo" type="button">−</button>
+            <button id="sceneZoomIn" aria-label="Acercar modelo" type="button">+</button>
+            <button id="sceneClose" aria-label="Cerrar modelo" type="button">×</button>
+          </div></header>
+          <canvas id="sceneCanvas" aria-label="Vista tridimensional del lote"></canvas><footer id="sceneCaption"></footer>
+        </section><section id="opacityPanel" class="opacity-popover is-hidden" aria-label="Transparencia del mapa">
           <div class="panel-heading"><strong>Transparencia del mapa</strong><button id="closeOpacity" type="button" aria-label="Cerrar transparencia"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
           <label for="satelliteOpacityInput">Imagen satelital <output id="satelliteOpacityOutput">50%</output></label>
           <input id="satelliteOpacityInput" type="range" min="0" max="100" value="50" />
@@ -250,7 +257,8 @@
           <details class="inspector-card retreat-card">
             <summary class="inspector-summary"><i class="fa-solid fa-ruler-combined" aria-hidden="true"></i><span>Retiro frontal</span><small id="retreatSummaryValue"></small></summary>
             <div class="inspector-body">
-            <div class="slo-row"><span>Retiro frontal según líneas</span><strong id="retreatLineWidth">—</strong> <small>m</small></div>
+            <div class="slo-row"><span id="firstRetreatLabel">Retiro frontal según líneas</span><strong id="retreatLineWidth">—</strong> <small>m</small></div>
+            <div class="slo-row" id="secondRetreatRow" hidden><span>Frente 2 · Retiro según líneas</span><strong id="secondRetreatWidth"></strong> <small>m</small></div>
             <p id="retreatLineNote"></p>
             <label id="retreatLineChoiceLabel" class="is-hidden">Confirmar retiro
               <select id="retreatLineChoice" aria-label="Confirmar retiro según líneas">

@@ -32,7 +32,8 @@ const Retiros = (() => {
     if (cache.has(feature)) return cache.get(feature);
     const rings = polygons(feature.geometry).map((p) => p[0].map(project));
     const scores = new Map();
-    for (const ring of rings) for (let i=1; i<ring.length; i++) {
+    const edges = [];
+    for (const [part, ring] of rings.entries()) for (let i=1; i<ring.length; i++) {
       const a=ring[i-1], b=ring[i], dx=b[0]-a[0], dy=b[1]-a[1], len=Math.hypot(dx,dy);
       if (len < 0.15) continue;
       const u=[dx/len,dy/len], nearby = new Set();
@@ -55,6 +56,7 @@ const Retiros = (() => {
         const entry=edgeMatches.get(k) || {width:s.width,newOnly:s.newOnly, intervals:[]};
         entry.intervals.push([lo,hi,distance]); edgeMatches.set(k,entry);
       }
+      const matches = [];
       for (const [k, entry] of edgeMatches) {
         // Merge overlapping line fragments to avoid counting the same frontage twice.
         const intervals=entry.intervals.sort((x,y)=>x[0]-y[0]);
@@ -65,7 +67,12 @@ const Retiros = (() => {
         }
         const result=scores.get(k) || {width:entry.width,newOnly:entry.newOnly,support:0,weighted:0};
         result.support+=support; result.weighted+=weighted; scores.set(k,result);
+        if (support >= 2 && support >= len * 0.55 && weighted / support <= 3)
+          matches.push({part, edge:i-1, u, support, width:entry.width, newOnly:entry.newOnly, distance:weighted/support});
       }
+      matches.sort((a,b)=>a.distance-b.distance);
+      if (matches.length && !matches.some(m=>m.width!==matches[0].width && m.distance-matches[0].distance<1))
+        edges.push(matches[0]);
     }
     const candidates=[...scores.values()].filter((s)=>s.support>=2)
       .map((s)=>({...s,distance:s.weighted/s.support}))
@@ -75,7 +82,11 @@ const Retiros = (() => {
     const alternatives=best ? candidates.filter((c)=>c.distance-best.distance<3) : [];
     const widths=[...new Set(alternatives.map((c)=>c.width))].sort((a,b)=>a-b);
     const status = !best ? "none" : widths.length>1 ? "ambiguous" : best.distance>3 ? "review" : "matched";
-    const result={status,
+    edges.sort((a,b)=>b.support-a.support || a.distance-b.distance);
+    const first=edges[0];
+    const second=first && edges.find(e=>e.part===first.part && Math.abs(e.u[0]*first.u[0]+e.u[1]*first.u[1])<0.85);
+    const fronts=second ? [first,second] : [];
+    const result={fronts,status:second ? "corner" : status,
       width: status==="matched" ? widths[0] : null, widths,
       newOnly: alternatives.length>0 && alternatives.every((c)=>c.newOnly),
       distance:best?.distance ?? null};
