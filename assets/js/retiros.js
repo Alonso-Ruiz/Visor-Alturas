@@ -163,14 +163,17 @@ const Retiros = (() => {
     return {type:"MultiPolygon",coordinates:[]};
   }
   function buildableForFeature(feature) {
-    if(!footprintCache.has(feature))
-      footprintCache.set(feature,footprint(feature.geometry,forFeature(feature).bands));
+    if(!footprintCache.has(feature)) {
+      const bands=forFeature(feature).bands;
+      const allowed=footprint(feature.geometry,bands);
+      footprintCache.set(feature,bands.length ? cleanFootprint(allowed) : allowed);
+    }
     return footprintCache.get(feature);
   }
   function sloFootprint(feature) {
-    const allowed=buildableForFeature(feature);
-    const bands=forFeature(feature).bands;
-    if (!bands.length) return allowed;
+    return buildableForFeature(feature);
+  }
+  function cleanFootprint(allowed) {
     // A narrow remnant between cadastral boundaries can produce a full-height
     // wall. Open the roof outline by 0.30 m, then clip it back to the exact roof.
     const C=ClipperLib;

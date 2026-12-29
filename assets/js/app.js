@@ -349,7 +349,7 @@ function installMapLayers() {
   }
   map.addLayer({ id: "epap-model", type: "fill-extrusion", source: "epap-model", paint: { "fill-extrusion-color": "#e2a53f", "fill-extrusion-height": 0.55, "fill-extrusion-base": 0, "fill-extrusion-opacity": 0.95 } });
   map.addSource("cabida-model", { type: "geojson", data: emptyCollection() });
-  map.addSource("parcel-envelope", { type: "geojson", data: emptyCollection() });
+  map.addSource("parcel-envelope", { type: "geojson", data: emptyCollection(), tolerance: 0, maxzoom: 22 });
   map.addSource("parcel-roads", { type: "geojson", data: emptyCollection() });
   map.addLayer({ id: "parcel-roads", type: "fill", source: "parcel-roads",
     paint: { "fill-color": "#77858a", "fill-opacity": 0.32, "fill-outline-color": "#526c77" } });
