@@ -173,7 +173,7 @@ const map = new maplibregl.Map({
   minZoom: 12,
   maxZoom: 20,
   maxPitch: 75,
-  dragRotate: true,
+  dragRotate: false,
   pitchWithRotate: true,
   touchPitch: true,
   canvasContextAttributes: { antialias: true, preserveDrawingBuffer: true },
@@ -202,6 +202,45 @@ const map = new maplibregl.Map({
     }],
   },
 });
+
+// Hold the mouse wheel and drag to rotate or tilt the 3D map.
+(() => {
+  const canvas = map.getCanvas();
+  let drag = null, frame = 0, targetBearing = 0, targetPitch = 0;
+  function animateView() {
+    frame = 0;
+    const bearing = map.getBearing(), pitch = map.getPitch();
+    const db = ((targetBearing - bearing + 540) % 360) - 180;
+    const dp = targetPitch - pitch;
+    if (Math.abs(db) < 0.03 && Math.abs(dp) < 0.03) return;
+    map.jumpTo({bearing: bearing + db * 0.22, pitch: pitch + dp * 0.22});
+    frame = requestAnimationFrame(animateView);
+  }
+  canvas.addEventListener("mousedown", event => {
+    if (event.button !== 1) return;
+    event.preventDefault();
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    targetBearing = map.getBearing(); targetPitch = map.getPitch();
+    drag = {x:event.clientX, y:event.clientY};
+    canvas.style.cursor = "grabbing";
+  });
+  window.addEventListener("mousemove", event => {
+    if (!drag) return;
+    if (!(event.buttons & 4)) { stop(); return; }
+    targetBearing -= (event.clientX - drag.x) * 0.22;
+    targetPitch = clamp(targetPitch + (event.clientY - drag.y) * 0.18, 0, 75);
+    drag = {x:event.clientX, y:event.clientY};
+    if (!frame) frame = requestAnimationFrame(animateView);
+  });
+  function stop() {
+    if (!drag) return;
+    drag = null;
+    canvas.style.cursor = "";
+  }
+  window.addEventListener("mouseup", event => { if (event.button === 1) stop(); });
+  window.addEventListener("blur", stop);
+})();
 
 function zoneColor(zone) {
   return Zoning.color(zone, "dus", ZONING_STYLES);
@@ -279,11 +318,11 @@ function installMapLayers() {
       "fill-extrusion-vertical-gradient": true,
     },
   });
-  map.addLayer({ id: "lots-line", type: "line", source: "lots", paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 13, 0.35, 17, 0.7, 20, 1] } });
+  map.addLayer({ id: "lots-line", type: "line", source: "lots", layout: { visibility: state.allLots3dActive ? "none" : "visible" }, paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 13, 0.35, 17, 0.7, 20, 1] } });
   map.addLayer({
     id: "lots-3d-outline", type: "line", source: "lots-3d-inset",
     layout: { visibility: state.allLots3dActive ? "visible" : "none" },
-    paint: { "line-color": "#1d302a", "line-width": ["interpolate", ["linear"], ["zoom"], 13, 1.2, 16, 2.1, 19, 3], "line-opacity": 1 },
+    paint: { "line-color": "#263d36", "line-width": ["interpolate", ["linear"], ["zoom"], 13, 0.25, 16, 0.45, 19, 0.7], "line-opacity": 0.55 },
   });
   map.addSource("district-boundary", { type: "geojson", data: state.districtBoundary });
   map.addLayer({
@@ -408,7 +447,7 @@ function installMapLayers() {
 
 function emptyCollection() { return { type: "FeatureCollection", features: [] }; }
 
-function buildInsetLotCollection(collection, insetMeters = 0.25) {
+function buildInsetLotCollection(collection, insetMeters = 0.55) {
   return {
     type: "FeatureCollection",
     features: (collection?.features || []).map((feature) => ({
@@ -699,6 +738,11 @@ function renderDusZoning(feature) {
     ? `${new Intl.NumberFormat("es-PE", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(p.area_m2)} m²` : "—";
 }
 
+function calculationRetreat(feature, fallback = 0) {
+  const widths = Retiros.forFeature(feature).fronts.map(front => Number(front.width)).filter(width => Number.isFinite(width) && width > 0);
+  return widths.length > 1 ? Math.max(...widths) : fallback;
+}
+
 function defaultRetreat(feature) {
   const id = String(feature.properties.id);
   const front = Object.values(state.parcelFaces.get(id) || {}).find((entry) => entry.active);
@@ -706,7 +750,7 @@ function defaultRetreat(feature) {
   const match = Retiros.forFeature(feature);
   if (state.retreatChoices.has(id)) return state.retreatChoices.get(id);
   if (match.status === "matched") return match.width;
-  if (match.fronts.length) return match.fronts[0].width;
+  if (match.fronts.length) return calculationRetreat(feature, match.fronts[0].width);
   if (match.status === "ambiguous" || match.status === "review") return 0;
   return 0;
 }
@@ -968,7 +1012,7 @@ function updateCalculation() {
   const automatic = retreat === defaultRetreat(feature);
   const scene = ParcelScene.prepare(feature, activeRoad, roadWidth, automatic && matches.length ? null : retreat, matches, state.roadCandidates);
   if (automatic && matches.length && scene) {
-    retreat = scene.fronts[0].setback;
+    retreat = calculationRetreat(feature, scene.fronts[0].setback);
     ui.retreat.value = retreat;
   }
   const sloLimit = SLO.limit(SLO.forFeature(feature));
@@ -980,7 +1024,7 @@ function updateCalculation() {
     $("retreatLineWidth").style.color = ParcelScene.setbackColor(first);
     $("secondRetreatWidth").style.color = ParcelScene.setbackColor(second);
     const conditions = scene.fronts.flatMap((f,i)=>f.match.newOnly ? [`Frente ${i+1} · Solo obra nueva.`] : []);
-    $("retreatLineNote").textContent = ["Cada retiro se mide desde su lindero. El cálculo de altura usa el retiro efectivo del frente 1.", ...conditions].join(" ");
+    $("retreatLineNote").textContent = ["Cada retiro se mide desde su lindero. La fórmula usa una sola vez el retiro mayor.", ...conditions].join(" ");
   }
 
   if (!p) {
@@ -1053,7 +1097,7 @@ function updateCalculation() {
     const selectedParams = parametersFor(selected.properties.zona, state.currentUse, roadWidth);
     if (!selectedParams) return null;
     const selectedAuthorizedCe = Math.min(selectedParams.ceMax, selectedParams.ceBase + cea);
-    const selectedRetreat = selected === feature ? retreat : defaultRetreat(selected);
+    const selectedRetreat = selected === feature ? retreat : calculationRetreat(selected, defaultRetreat(selected));
     const selectedHeight = Math.min(
       selectedParams.heightFactor * (roadWidth + selectedRetreat) * (epapEnabled ? clamp(selectedAuthorizedCe / selectedParams.ceBase, 1, 1.4) : 1),
       SLO.limit(SLO.forFeature(selected)) ?? Infinity,
@@ -2622,7 +2666,7 @@ $("allLots3dButton").addEventListener("click", () => {
   const button = $("allLots3dButton");
   button.setAttribute("aria-pressed", String(state.allLots3dActive));
   button.classList.toggle("is-active", state.allLots3dActive);
-  for (const id of ["lots-fill", "lots-sustainable-hatch"])
+  for (const id of ["lots-fill", "lots-sustainable-hatch", "lots-line"])
     map.setLayoutProperty(id, "visibility", state.allLots3dActive ? "none" : "visible");
   for (const id of ["lots-3d", "lots-3d-outline"])
     map.setLayoutProperty(id, "visibility", state.allLots3dActive ? "visible" : "none");

@@ -70,6 +70,36 @@ const Retiros = (() => {
     const width=scores[best]>=1 && scores[best]>=scores[other]*1.8 ? best : null;
     return {width,newOnly:width != null && conditions[width].size===1 && conditions[width].has(true)};
   }
+  // Some source polygons have no ANCHO or matching line. Estimate the width
+  // of elongated strips from the minimum width of their convex hull.
+  function stripWidth(ring) {
+    const points=ring.slice(0,-1).sort((a,b)=>a[0]-b[0] || a[1]-b[1]);
+    if(points.length<3) return null;
+    const cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+    function half(list) {
+      const h=[];
+      for(const p of list) {
+        while(h.length>=2 && cross(h.at(-2),h.at(-1),p)<=0) h.pop();
+        h.push(p);
+      }
+      return h.slice(0,-1);
+    }
+    const hull=[...half(points),...half([...points].reverse())];
+    let width=Infinity,length=0;
+    for(let i=0;i<hull.length;i++) {
+      const a=hull[i],b=hull[(i+1)%hull.length],dx=b[0]-a[0],dy=b[1]-a[1],len=Math.hypot(dx,dy);
+      if(!len) continue;
+      let lo=Infinity,hi=-Infinity,low=Infinity,high=-Infinity;
+      for(const p of hull) {
+        const x=((p[0]-a[0])*dx+(p[1]-a[1])*dy)/len;
+        const y=((p[0]-a[0])*dy-(p[1]-a[1])*dx)/len;
+        lo=Math.min(lo,x); hi=Math.max(hi,x); low=Math.min(low,y); high=Math.max(high,y);
+      }
+      if(high-low<width) {width=high-low;length=hi-lo;}
+    }
+    if(length<width*1.5) return null;
+    return [3,5].find(w=>Math.abs(width-w)<=0.35) ?? null;
+  }
   function init(lines,polygons) {
     polygonIndex=new Map(); lineIndex=new Map(); cache=new WeakMap(); footprintCache=new WeakMap();
     for(const feature of lines?.features||[]) {
@@ -85,7 +115,13 @@ const Retiros = (() => {
     for(const feature of polygons?.features||[]) for(const polygon of parts(feature.geometry)) {
       const rings=polygon.map(r=>r.map(project));
       const box=bounds(rings.flat());
-      insert(polygonIndex,box,0,{coordinates:polygon,...classify(rings)});
+      const classification=classify(rings);
+      if(!classification.width && feature.properties?.["CATEGORÍA"]==="Con usos compatibles") {
+        classification.width=stripWidth(rings[0]);
+        // Broad areas in the same source layer have no verified setback width.
+        if(!classification.width) continue;
+      }
+      insert(polygonIndex,box,0,{coordinates:polygon,...classification});
     }
   }
   function areaRing(ring) {
