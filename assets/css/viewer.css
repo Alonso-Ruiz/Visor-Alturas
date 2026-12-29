@@ -264,22 +264,16 @@ button:focus-visible, input:focus-visible { outline: 2px solid #2f88b8; outline-
   .detail-panel { position: static; width: auto; height: auto; opacity: 1; visibility: visible; transform: none; overflow: visible; box-shadow: none; }
   .workspace { height: auto; overflow: visible; }
 }
-#parcelScene { position:absolute; z-index:620; inset:16px calc(min(400px,32vw) + 16px) 16px 16px; display:flex; flex-direction:column; overflow:hidden; border:1px solid #cadad2; border-radius:16px; background:#f8faf8; box-shadow:0 8px 32px #16382a30; }
-#parcelScene[hidden] {display:none}
-#parcelScene header {display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:white}
-#parcelScene h2 {margin:0;font-size:16px;color:#244b3d}
-.scene-controls {display:flex;align-items:center;gap:6px}
-.scene-controls button {border:0;border-radius:50%;height:32px;width:32px;color:#244b3d;background:#e9f0ec;font:600 18px system-ui;cursor:pointer}
-#sceneClose {position:relative;display:grid;place-items:center;flex:0 0 32px;border:0;border-radius:50%;width:32px;height:32px;padding:0;font-size:0;line-height:1;cursor:pointer}
-#sceneClose::before, #sceneClose::after {content:"";position:absolute;top:50%;left:50%;width:13px;height:2px;border-radius:2px;background:currentColor;transform:translate(-50%,-50%) rotate(45deg)}
-#sceneClose::after {transform:translate(-50%,-50%) rotate(-45deg)}
-#sceneCanvas {flex:1;width:100%;height:0;min-height:0;touch-action:none;cursor:grab}
-#sceneCaption {padding:12px 16px;background:white;font-size:13px;color:#294639}
-#roadsVisibility[aria-pressed=true] {background:#ebf6f0;color:#00855f}
-@media(max-width:760px){.workspace:has(#parcelScene:not([hidden])) .detail-panel {top:47%;width:100%;border-radius:15px 15px 0 0} #parcelScene{inset:6px 8px 54%} #sceneCaption{font-size:11px;padding:5px 10px}}
-@media print {#parcelScene{display:none}}
-#sceneCanvas { background: radial-gradient(ellipse at center, #fff 18%, #edf3f1 100%); }
-#sceneCaption { display:flex; flex-wrap:wrap; gap:7px 18px; align-items:center; border-top:1px solid #dce6e1; }
-.scene-key { display:inline-flex; align-items:center; gap:7px; font-variant-numeric:tabular-nums; }
-.scene-key::before { content:""; width:12px; height:10px; border-radius:3px; background:var(--key-color); }
-.scene-key-slo::before { background:none; height:0; width:19px; border-top:2px dashed var(--key-color); border-radius:0; }
+
+.map-reference-label {
+  padding: 4px 8px;
+  border: 1px solid var(--reference-color);
+  border-radius: 7px;
+  background: #fffffff2;
+  color: var(--reference-color);
+  box-shadow: 0 2px 8px #142e3433;
+  font: 700 11px/1.3 system-ui, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#roadsVisibility[aria-pressed=true] { background: #ebf6f0; color: #00855f; }

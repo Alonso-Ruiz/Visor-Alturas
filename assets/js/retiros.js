@@ -1,97 +1,243 @@
-// Associate the supplied setback lines with cadastral boundaries.
+// Associate the source viewer's actual setback polygons with cadastral parcels.
 const Retiros = (() => {
-  const origin = [-77, -12.1];
-  const sx = 111320 * Math.cos(origin[1] * Math.PI / 180), sy = 111320;
-  const project = ([x,y]) => [(x-origin[0])*sx, (y-origin[1])*sy];
-  const polygons = (g) => g?.type === "Polygon" ? [g.coordinates] : g?.type === "MultiPolygon" ? g.coordinates : [];
-  const key = (x,y) => `${x}:${y}`;
-  const size = 25, radius = 10;
-  let index = new Map(), cache = new WeakMap();
-  function init(collection) {
-    index = new Map(); cache = new WeakMap();
-    for (const feature of collection?.features || []) {
-      const p = feature.properties || {}, label = String(p.ANCHO || "");
-      const width = Number(label.match(/^\s*([35])\s*metros/i)?.[1]);
-      if (!width) continue;
-      const g = feature.geometry;
-      const lines = g?.type === "LineString" ? [g.coordinates] : g?.type === "MultiLineString" ? g.coordinates : [];
-      for (const line of lines) for (let i=1; i<line.length; i++) {
-        const a=project(line[i-1]), b=project(line[i]);
-        if (Math.hypot(b[0]-a[0], b[1]-a[1]) < 0.01) continue;
-        const segment = {a,b,width, newOnly: /solo obra nueva/i.test(label), compatibility: p["USOS COMPA"] || ""};
-        for (let x=Math.floor(Math.min(a[0],b[0])/size); x<=Math.floor(Math.max(a[0],b[0])/size); x++)
-          for (let y=Math.floor(Math.min(a[1],b[1])/size); y<=Math.floor(Math.max(a[1],b[1])/size); y++) {
-            const k=key(x,y);
-            if (!index.has(k)) index.set(k, []);
-            index.get(k).push(segment);
-          }
+  const sx=111320*Math.cos(-12.1*Math.PI/180), sy=111320;
+  const project=([x,y])=>[(x+77)*sx,(y+12.1)*sy];
+  const unproject=([x,y])=>[x/sx-77,y/sy-12.1];
+  function metricPolygon(polygon, precision=1000) {
+    return polygon.map(ring=>ring.map(point=>project(point).map(value=>Math.round(value*precision)/precision)));
+  }
+  const cellSize=25;
+  let polygonIndex=new Map(), lineIndex=new Map(), cache=new WeakMap(), footprintCache=new WeakMap();
+  const parts=g=>g?.type==="Polygon" ? [g.coordinates] : g?.type==="MultiPolygon" ? g.coordinates : [];
+  const key=(x,y)=>x+":"+y;
+  function bounds(points) {
+    const b=[Infinity,Infinity,-Infinity,-Infinity];
+    for (const [x,y] of points) {
+      b[0]=Math.min(b[0],x); b[1]=Math.min(b[1],y);
+      b[2]=Math.max(b[2],x); b[3]=Math.max(b[3],y);
+    }
+    return b;
+  }
+  function visit(b,pad,callback) {
+    for(let x=Math.floor((b[0]-pad)/cellSize);x<=Math.floor((b[2]+pad)/cellSize);x++)
+      for(let y=Math.floor((b[1]-pad)/cellSize);y<=Math.floor((b[3]+pad)/cellSize);y++) callback(key(x,y));
+  }
+  function insert(index,b,pad,record) {
+    visit(b,pad,k=>{if(!index.has(k)) index.set(k,[]); index.get(k).push(record);});
+  }
+  function nearby(index,b,pad) {
+    const records=new Set();
+    visit(b,pad,k=>{for(const r of index.get(k)||[]) records.add(r);});
+    return records;
+  }
+  // Length of a parallel source segment overlapping an edge, measured in meters.
+  function overlap(a,b,c,d,tolerance) {
+    const dx=b[0]-a[0],dy=b[1]-a[1],length=Math.hypot(dx,dy);
+    const vx=d[0]-c[0],vy=d[1]-c[1],other=Math.hypot(vx,vy);
+    if(length<0.01||other<0.01) return null;
+    const ux=dx/length,uy=dy/length;
+    if(Math.abs((ux*vx+uy*vy)/other)<0.95) return null;
+    const t1=(c[0]-a[0])*ux+(c[1]-a[1])*uy;
+    const t2=(d[0]-a[0])*ux+(d[1]-a[1])*uy;
+    const lo=Math.max(0,Math.min(t1,t2)),hi=Math.min(length,Math.max(t1,t2));
+    if(hi<=lo||Math.abs(t2-t1)<1e-8) return null;
+    const t=(lo+hi)/2,f=(t-t1)/(t2-t1);
+    const distance=Math.hypot(c[0]+f*vx-a[0]-t*ux,c[1]+f*vy-a[1]-t*uy);
+    return distance<=tolerance ? [lo,hi] : null;
+  }
+  function covered(intervals) {
+    let end=-Infinity,total=0;
+    for(const [lo,hi] of intervals.sort((a,b)=>a[0]-b[0])) {
+      total+=Math.max(0,hi-Math.max(lo,end)); end=Math.max(end,hi);
+    }
+    return total;
+  }
+  function classify(rings) {
+    const scores={3:0,5:0};
+    const conditions={3:new Set(),5:new Set()};
+    for(const ring of rings) for(let i=1;i<ring.length;i++) {
+      const a=ring[i-1],b=ring[i],intervals={3:[],5:[]};
+      for(const line of nearby(lineIndex,bounds([a,b]),0.6)) {
+        const match=overlap(a,b,line.a,line.b,0.5);
+        if(match) {
+          intervals[line.width].push(match);
+          conditions[line.width].add(line.newOnly);
+        }
+      }
+      for(const width of [3,5]) scores[width]+=covered(intervals[width]);
+    }
+    const best=scores[3]>scores[5]?3:5, other=best===3?5:3;
+    const width=scores[best]>=1 && scores[best]>=scores[other]*1.8 ? best : null;
+    return {width,newOnly:width != null && conditions[width].size===1 && conditions[width].has(true)};
+  }
+  function init(lines,polygons) {
+    polygonIndex=new Map(); lineIndex=new Map(); cache=new WeakMap(); footprintCache=new WeakMap();
+    for(const feature of lines?.features||[]) {
+      const width=Number(String(feature.properties?.ANCHO||"").match(/^\s*([35])\s*metros/i)?.[1]);
+      if(!width) continue;
+      const g=feature.geometry;
+      const paths=g?.type==="LineString"?[g.coordinates]:g?.type==="MultiLineString"?g.coordinates:[];
+      for(const path of paths) for(let i=1;i<path.length;i++) {
+        const a=project(path[i-1]),b=project(path[i]);
+        insert(lineIndex,bounds([a,b]),0.6,{a,b,width,newOnly:/solo obra nueva/i.test(feature.properties.ANCHO)});
       }
     }
+    for(const feature of polygons?.features||[]) for(const polygon of parts(feature.geometry)) {
+      const rings=polygon.map(r=>r.map(project));
+      const box=bounds(rings.flat());
+      insert(polygonIndex,box,0,{coordinates:polygon,...classify(rings)});
+    }
+  }
+  function areaRing(ring) {
+    if(!ring.length) return 0;
+    const [x,y]=project(ring[0]);
+    const p=ring.map(project);
+    let area=0;
+    for(let i=1;i<p.length;i++) area+=(p[i-1][0]-x)*(p[i][1]-y)-(p[i][0]-x)*(p[i-1][1]-y);
+    return Math.abs(area/2);
   }
   function forFeature(feature) {
-    if (cache.has(feature)) return cache.get(feature);
-    const rings = polygons(feature.geometry).map((p) => p[0].map(project));
-    const scores = new Map();
-    const edges = [];
-    for (const [part, ring] of rings.entries()) for (let i=1; i<ring.length; i++) {
-      const a=ring[i-1], b=ring[i], dx=b[0]-a[0], dy=b[1]-a[1], len=Math.hypot(dx,dy);
-      if (len < 0.15) continue;
-      const u=[dx/len,dy/len], nearby = new Set();
-      for (let x=Math.floor((Math.min(a[0],b[0])-radius)/size); x<=Math.floor((Math.max(a[0],b[0])+radius)/size); x++)
-        for (let y=Math.floor((Math.min(a[1],b[1])-radius)/size); y<=Math.floor((Math.max(a[1],b[1])+radius)/size); y++)
-          for (const s of index.get(key(x,y)) || []) nearby.add(s);
-      // Count only segments that run along a parcel boundary.
-      const edgeMatches = new Map();
-      for (const s of nearby) {
-        const vx=s.b[0]-s.a[0], vy=s.b[1]-s.a[1], sl=Math.hypot(vx,vy);
-        if (Math.abs((vx*u[0]+vy*u[1])/sl) < 0.85) continue;
-        const t1=(s.a[0]-a[0])*u[0]+(s.a[1]-a[1])*u[1];
-        const t2=(s.b[0]-a[0])*u[0]+(s.b[1]-a[1])*u[1];
-        const lo=Math.max(0,Math.min(t1,t2)), hi=Math.min(len,Math.max(t1,t2));
-        if (hi-lo < 0.01 || Math.abs(t2-t1) < 1e-9) continue;
-        const t=(lo+hi)/2, f=(t-t1)/(t2-t1);
-        const distance=Math.hypot(s.a[0]+f*vx-a[0]-t*u[0], s.a[1]+f*vy-a[1]-t*u[1]);
-        if (distance > radius) continue;
-        const k=`${s.width}:${s.newOnly}`;
-        const entry=edgeMatches.get(k) || {width:s.width,newOnly:s.newOnly, intervals:[]};
-        entry.intervals.push([lo,hi,distance]); edgeMatches.set(k,entry);
-      }
-      const matches = [];
-      for (const [k, entry] of edgeMatches) {
-        // Merge overlapping line fragments to avoid counting the same frontage twice.
-        const intervals=entry.intervals.sort((x,y)=>x[0]-y[0]);
-        let end=-Infinity, support=0, weighted=0;
-        for (const [lo,hi,d] of intervals) {
-          const length=Math.max(0,hi-Math.max(lo,end));
-          support+=length; weighted+=length*d; end=Math.max(end,hi);
-        }
-        const result=scores.get(k) || {width:entry.width,newOnly:entry.newOnly,support:0,weighted:0};
-        result.support+=support; result.weighted+=weighted; scores.set(k,result);
-        if (support >= 2 && support >= len * 0.55 && weighted / support <= 3)
-          matches.push({part, edge:i-1, u, support, width:entry.width, newOnly:entry.newOnly, distance:weighted/support});
-      }
-      matches.sort((a,b)=>a.distance-b.distance);
-      if (matches.length && !matches.some(m=>m.width!==matches[0].width && m.distance-matches[0].distance<1))
-        edges.push(matches[0]);
+    if(cache.has(feature)) return cache.get(feature);
+    const lotParts=parts(feature.geometry);
+    const box=bounds(lotParts.flat(2).map(project));
+    const bands=[];
+    for(const record of nearby(polygonIndex,box,0)) {
+      const intersection=polygonClipping.intersection(lotParts.map(p=>metricPolygon(p)),[metricPolygon(record.coordinates)]);
+      const geographic=intersection.map(poly=>poly.map(ring=>ring.map(unproject)));
+      const valid=geographic.filter(poly=>areaRing(poly[0])-poly.slice(1).reduce((s,r)=>s+areaRing(r),0)>0.15);
+      if(!valid.length) continue;
+      bands.push({width:record.width,newOnly:record.newOnly,sourceCoordinates:record.coordinates,
+        geometry:{type:"MultiPolygon",coordinates:valid}});
     }
-    const candidates=[...scores.values()].filter((s)=>s.support>=2)
-      .map((s)=>({...s,distance:s.weighted/s.support}))
-      .sort((a,b)=>a.distance-b.distance || b.support-a.support);
-    const best=candidates[0];
-    // Different widths within 3 m of the best match require review.
-    const alternatives=best ? candidates.filter((c)=>c.distance-best.distance<3) : [];
-    const widths=[...new Set(alternatives.map((c)=>c.width))].sort((a,b)=>a-b);
-    const status = !best ? "none" : widths.length>1 ? "ambiguous" : best.distance>3 ? "review" : "matched";
-    edges.sort((a,b)=>b.support-a.support || a.distance-b.distance);
-    const first=edges[0];
-    const second=first && edges.find(e=>e.part===first.part && Math.abs(e.u[0]*first.u[0]+e.u[1]*first.u[1])<0.85);
-    const fronts=second ? [first,second] : [];
-    const result={fronts,status:second ? "corner" : status,
-      width: status==="matched" ? widths[0] : null, widths,
-      newOnly: alternatives.length>0 && alternatives.every((c)=>c.newOnly),
-      distance:best?.distance ?? null};
-    cache.set(feature,result); return result;
+    const fronts=[];
+    for(const [part,polygon] of lotParts.entries()) {
+      const ring=polygon[0].map(project);
+      for(let i=1;i<ring.length;i++) {
+        const a=ring[i-1],b=ring[i],length=Math.hypot(b[0]-a[0],b[1]-a[1]);
+        if(length<0.5) continue;
+        for(const band of bands) {
+          if(!band.width) continue;
+          const intervals=[];
+          for(const poly of parts(band.geometry)) for(const boundary of poly) {
+            const points=boundary.map(project);
+            for(let j=1;j<points.length;j++) {
+              const hit=overlap(a,b,points[j-1],points[j],0.35);
+              if(hit) intervals.push(hit);
+            }
+          }
+          const support=covered(intervals);
+          // The short ends of a setback strip also touch side boundaries.
+          // A frontage must extend substantially beyond the strip's depth.
+          if(support>=Math.max(2,band.width*1.3) && support/length>=0.45)
+            fronts.push({part,edge:i-1,width:band.width,newOnly:band.newOnly,support,
+              u:[(b[0]-a[0])/length,(b[1]-a[1])/length]});
+        }
+      }
+    }
+    fronts.sort((a,b)=>b.support-a.support);
+    const selected=[];
+    for(const front of fronts) {
+      if(selected.some(f=>f.part===front.part && f.edge===front.edge)) continue;
+      if(selected.some(f=>f.part===front.part && Math.abs(f.u[0]*front.u[0]+f.u[1]*front.u[1])>0.85)) continue;
+      selected.push(front);
+      if(selected.length===2) break;
+    }
+    const widths=[...new Set(bands.map(b=>b.width).filter(Boolean))].sort((a,b)=>a-b);
+    const result={bands,fronts:selected,width:selected[0]?.width??(widths.length===1?widths[0]:null),
+      widths,newOnly:bands.length>0 && bands.every(b=>b.newOnly),
+      status:selected.length>1?"corner":widths.length===1?"matched":bands.length?"review":"none"};
+    cache.set(feature,result);
+    return result;
   }
-  return {init,forFeature};
+  function footprint(geometry,bands) {
+    if(!bands.length) return geometry;
+    for(const precision of [1000,100]) {
+      try {
+        const result=polygonClipping.difference(parts(geometry).map(p=>metricPolygon(p,precision)),
+          ...bands.map(b=>[metricPolygon(b.sourceCoordinates,precision)]));
+        return {type:"MultiPolygon",coordinates:result.map(poly=>poly.map(ring=>ring.map(unproject)))};
+      } catch(error) {
+        if(precision===100) console.warn("No se pudo calcular la huella del lote.",error);
+      }
+    }
+    return {type:"MultiPolygon",coordinates:[]};
+  }
+  function buildableForFeature(feature) {
+    if(!footprintCache.has(feature))
+      footprintCache.set(feature,footprint(feature.geometry,forFeature(feature).bands));
+    return footprintCache.get(feature);
+  }
+  function sloFootprint(feature) {
+    const allowed=buildableForFeature(feature);
+    const bands=forFeature(feature).bands;
+    if (!bands.length) return allowed;
+    // A narrow remnant between cadastral boundaries can produce a full-height
+    // wall. Open the roof outline by 0.30 m, then clip it back to the exact roof.
+    const C=ClipperLib;
+    const paths=parts(allowed).flatMap(polygon=>polygon.map((ring,index)=>{
+      const path=ring.slice(0,-1).map(point=>{
+        const [x,y]=project(point);
+        return {X:Math.round(x*1000),Y:Math.round(y*1000)};
+      });
+      if(C.Clipper.Orientation(path)!==(index===0)) path.reverse();
+      return path;
+    }));
+    function offset(input,delta) {
+      const engine=new C.ClipperOffset(2);
+      engine.AddPaths(input,C.JoinType.jtMiter,C.EndType.etClosedPolygon);
+      const result=[];
+      engine.Execute(result,delta);
+      return result;
+    }
+    const opened=offset(offset(paths,-300),300);
+    const clip=new C.Clipper();
+    clip.AddPaths(opened,C.PolyType.ptSubject,true);
+    clip.AddPaths(paths,C.PolyType.ptClip,true);
+    const tree=new C.PolyTree();
+    clip.Execute(C.ClipType.ctIntersection,tree,C.PolyFillType.pftNonZero,C.PolyFillType.pftNonZero);
+    const cleaned=C.JS.PolyTreeToExPolygons(tree).map(({outer,holes})=>
+      [outer,...holes].map(path=>[...path,path[0]].map(p=>unproject([p.X/1000,p.Y/1000]))));
+    const polygons=cleaned.filter(polygon=>
+      areaRing(polygon[0])-polygon.slice(1).reduce((sum,ring)=>sum+areaRing(ring),0)>0.25);
+    return {type:"MultiPolygon",coordinates:polygons};
+  }
+  function restrict(feature,geometry) {
+    const allowed=buildableForFeature(feature);
+    if(!allowed.coordinates.length || !geometry) return null;
+    for(const precision of [1000,100]) {
+      try {
+        const result=polygonClipping.intersection(parts(allowed).map(p=>metricPolygon(p,precision)),
+          parts(geometry).map(p=>metricPolygon(p,precision)));
+        return result.length ? {type:"MultiPolygon",coordinates:result.map(p=>p.map(r=>r.map(unproject)))} : null;
+      } catch(error) {
+        if(precision===100) console.warn("No se pudo ajustar la huella a los retiros.",error);
+      }
+    }
+    return null;
+  }
+  function labelPoint(geometry) {
+    const polygon=parts(geometry).slice().sort((a,b)=>
+      areaRing(b[0])-areaRing(a[0]))[0];
+    if(!polygon) return null;
+    const box=bounds(polygon[0].map(project));
+    let best=null, longest=0;
+    for(const fraction of [0.5,0.35,0.65,0.2,0.8]) {
+      const y=box[1]+(box[3]-box[1])*fraction, crossings=[];
+      for(const ring of polygon) {
+        const points=ring.map(project);
+        for(let i=1;i<points.length;i++) {
+          const a=points[i-1],b=points[i];
+          if((a[1]>y)!==(b[1]>y)) crossings.push(a[0]+(y-a[1])*(b[0]-a[0])/(b[1]-a[1]));
+        }
+      }
+      crossings.sort((a,b)=>a-b);
+      for(let i=1;i<crossings.length;i+=2) {
+        const length=crossings[i]-crossings[i-1];
+        if(length>longest) {longest=length;best=unproject([(crossings[i]+crossings[i-1])/2,y]);}
+      }
+    }
+    return best || polygon[0][0];
+  }
+  return {init,forFeature,footprint,buildableForFeature,sloFootprint,restrict,labelPoint};
 })();
-if (typeof module !== "undefined" && module.exports) module.exports = Retiros;
+if(typeof module!=="undefined" && module.exports) module.exports=Retiros;

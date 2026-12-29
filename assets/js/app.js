@@ -1,4 +1,5 @@
 const $ = (id) => document.getElementById(id);
+const sloHatching = createSloHatching();
 const nf0 = new Intl.NumberFormat("es-PE", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("es-PE", { minimumFractionDigits: 1, maximumFractionDigits: 2 });
 
@@ -225,7 +226,8 @@ function roadWidthExpression(extra = 0) {
 
 function loadData() {
   try {
-    Retiros.init(typeof geojsonRetirosLineas !== "undefined" ? geojsonRetirosLineas : emptyCollection());
+    Retiros.init(typeof geojsonRetirosLineas !== "undefined" ? geojsonRetirosLineas : emptyCollection(),
+      typeof json_Polgono_retiros_concdigos_0 !== "undefined" ? json_Polgono_retiros_concdigos_0 : emptyCollection());
     SLO.init(typeof json_CuadranteSLO100mx100m_2 !== "undefined" ? json_CuadranteSLO100mx100m_2 : emptyCollection());
     state.collection = Zoning.build(ZONING_PARCELS, LOTES_DATA, ZONING_STYLES);
     state.features = state.collection.features;
@@ -348,6 +350,10 @@ function installMapLayers() {
   map.addLayer({ id: "epap-model", type: "fill-extrusion", source: "epap-model", paint: { "fill-extrusion-color": "#e2a53f", "fill-extrusion-height": 0.55, "fill-extrusion-base": 0, "fill-extrusion-opacity": 0.95 } });
   map.addSource("cabida-model", { type: "geojson", data: emptyCollection() });
   map.addSource("parcel-envelope", { type: "geojson", data: emptyCollection() });
+  map.addSource("parcel-roads", { type: "geojson", data: emptyCollection() });
+  map.addLayer({ id: "parcel-roads", type: "fill", source: "parcel-roads",
+    paint: { "fill-color": "#77858a", "fill-opacity": 0.32, "fill-outline-color": "#526c77" } });
+  map.addLayer(sloHatching);
   map.addSource("parcel-setbacks", { type: "geojson", data: emptyCollection() });
   map.addLayer({ id: "parcel-setbacks", type: "fill", source: "parcel-setbacks",
     paint: { "fill-color": ["get","color"], "fill-opacity": 0.88 } });
@@ -571,13 +577,15 @@ function selectFeature(feature, zoom = true, additive = false, range = false) {
   }
 
   if (!state.selectedFeatures.length) {
-    ParcelScene.close();
+
     $("sloCard").classList.add("is-hidden");
     state.selectedFeature = null;
     state.selectedWall = null;
     state.modelEditorOpen = false;
     renderModelEditor();
     if (state.ready) {
+      map.setFilter("lots-3d", null);
+      map.setFilter("lots-3d-outline", null);
       map.setFilter("lot-selected-fill", ["in", ["get", "id"], ["literal", []]]);
       map.setFilter("lot-selected-line", ["in", ["get", "id"], ["literal", []]]);
     }
@@ -605,6 +613,8 @@ function selectFeature(feature, zoom = true, additive = false, range = false) {
   state.selectedWall = null;
   if (state.ready) {
     const ids = state.selectedFeatures.map((item) => String(item.properties.id));
+    map.setFilter("lots-3d", ["!", ["in", ["get", "id"], ["literal", ids]]]);
+    map.setFilter("lots-3d-outline", ["!", ["in", ["get", "id"], ["literal", ids]]]);
     map.setFilter("lot-selected-fill", ["in", ["get", "id"], ["literal", ids]]);
     map.setFilter("lot-selected-line", ["in", ["get", "id"], ["literal", ids]]);
     if (zoom) focusFeatures(state.selectedFeatures, true);
@@ -627,7 +637,7 @@ function selectFeature(feature, zoom = true, additive = false, range = false) {
   ui.detailContent.classList.toggle("is-nonparcel", !props.cod_lote);
   setDetailPanel(true);
   if (!props.cod_lote) {
-    ParcelScene.close();
+
     ui.mapModelHud.classList.add("is-hidden");
     ui.print.disabled = true;
     clearMapModel();
@@ -641,7 +651,7 @@ function selectFeature(feature, zoom = true, additive = false, range = false) {
   }
   ui.print.disabled = false;
   ui.printDetail.disabled = false;
-  ParcelScene.open();
+
   configureUses(props.zona);
   detectRoads(feature);
   const savedFront = Object.values(state.parcelFaces.get(id) || {}).find((entry) => entry.active);
@@ -653,6 +663,7 @@ function selectFeature(feature, zoom = true, additive = false, range = false) {
     ui.roadSourceMeta.textContent = "Frente configurado por cara del predio en PREDIAL · Lote.";
   }
   updateCalculation();
+  if (zoom && sloIsActive()) focusSloView();
 }
 
 function renderSloCard(cells) {
@@ -697,7 +708,7 @@ function defaultRetreat(feature) {
   if (match.status === "matched") return match.width;
   if (match.fronts.length) return match.fronts[0].width;
   if (match.status === "ambiguous" || match.status === "review") return 0;
-  return Number(feature.properties.retiro_frontal) > 0 ? Number(feature.properties.retiro_frontal) : 0;
+  return 0;
 }
 
 function renderRetreatCard(feature) {
@@ -705,19 +716,19 @@ function renderRetreatCard(feature) {
   const id = String(feature.properties.id);
   const choice = state.retreatChoices.get(id);
   const width = match.width ?? choice;
-  $("secondRetreatRow").hidden = !match.fronts.length;
+  $("secondRetreatRow").hidden = match.fronts.length < 2;
   $("firstRetreatLabel").textContent = match.fronts.length ? "Frente 1 · Retiro según líneas" : "Retiro frontal según líneas";
   $("retreatSummaryValue").textContent = width != null ? `${width} m` : match.widths.length ? "Por confirmar" : "Sin datos";
   $("retreatLineWidth").textContent = width != null ? String(width) : match.widths.length ? match.widths.join(" / ") : "—";
   $("retreatLineWidth").style.color = width == null ? "" : ParcelScene.setbackColor(width);
   $("retreatLineNote").textContent = match.status === "none"
-    ? "No se encontró una línea de retiro asociable al lote. Verifique el retiro efectivo."
+    ? "El visor de origen no contiene un polígono de retiro que intersecte este lote."
     : match.status === "ambiguous"
       ? "Se detectaron líneas de 3 y 5 m próximas al lote. Confirme el retiro del frente aplicable."
-      : match.status === "review" ? "La línea cercana requiere verificar su relación con el frente del lote."
+      : match.status === "review" ? "Se encontró la geometría del retiro. Su ancho requiere verificar la línea de origen."
       : match.newOnly ? "La línea indica que aplica solo a obra nueva."
-      : "Asociado por proximidad y orientación de las líneas al límite del lote.";
-  $("retreatLineChoiceLabel").classList.toggle("is-hidden", !["ambiguous", "review"].includes(match.status));
+      : "Geometría del visor de retiros, intersectada con el límite catastral del lote.";
+  $("retreatLineChoiceLabel").classList.toggle("is-hidden", !["ambiguous", "review"].includes(match.status) || !match.widths.length);
   const select = $("retreatLineChoice");
   select.replaceChildren(new Option("Seleccione", ""));
   for (const value of match.widths) select.add(new Option(`${value} m`, String(value)));
@@ -748,7 +759,8 @@ function detectRoads(feature) {
   resetRoadHighlight();
   state.roadCandidates = [];
   ui.roadSelect.innerHTML = `<option value="manual">Ingreso manual</option>`;
-  if (!state.roads.length) {
+  const roads = state.searchRoads.map(entry => entry.road);
+  if (!roads.length) {
     ui.roadWidth.readOnly = false;
     ui.roadSourceMeta.textContent = "La capa vial no está disponible. Ingrese el ancho manualmente.";
     return;
@@ -756,7 +768,7 @@ function detectRoads(feature) {
 
   const boundaryPoints = polygonsFromGeometry(feature.geometry)
     .flatMap((polygon) => sampleRing(polygon[0], 48));
-  const candidates = state.roads.map((road) => {
+  const candidates = roads.map((road) => {
     const lines = linesFromGeometry(road.geometry);
     let distance = Infinity;
     for (const point of boundaryPoints) {
@@ -847,18 +859,118 @@ function distancePointSegmentMeters(point, start, end) {
   return Math.hypot(ax + t * dx, ay + t * dy);
 }
 
+let mapReferenceData = null;
+let mapReferenceMarkers = [];
+let fittingMapCamera = false;
+
+function clearMapReferences() {
+  for (const marker of mapReferenceMarkers) marker.remove();
+  mapReferenceMarkers = [];
+  mapReferenceData = null;
+  map.getSource("parcel-roads")?.setData(emptyCollection());
+  sloHatching.setVolume(null);
+}
+
+function updateMapReferences(feature, scene, height, sloLimit) {
+  clearMapReferences();
+  if (!state.ready || !scene) return;
+  mapReferenceData = { feature, scene, height, sloLimit };
+  map.getSource("parcel-roads")?.setData({type:"FeatureCollection",features:scene.roads});
+  syncSloVolume();
+  renderMapReferences();
+}
+
+function sloIsActive() {
+  return $("sloCard").open && ui.detailPanel.classList.contains("is-open")
+    && !$("sloCard").classList.contains("is-hidden") && mapReferenceData?.sloLimit != null;
+}
+
+function syncSloVolume() {
+  if (!state.ready) return;
+  const data = mapReferenceData;
+  if (!sloIsActive() || data.height == null || data.height >= data.sloLimit)
+    sloHatching.setVolume(null);
+  else sloHatching.setVolume(Retiros.sloFootprint(data.feature), data.height, data.sloLimit);
+  map.triggerRepaint();
+}
+
+function renderMapReferences() {
+  const data = mapReferenceData;
+  if (!data) return;
+  for (const marker of mapReferenceMarkers) marker.remove();
+  mapReferenceMarkers = [];
+  const { feature, scene, height, sloLimit } = data;
+  const meters = value => new Intl.NumberFormat("es-PE", {maximumFractionDigits:2}).format(value) + " m";
+  function mark(point, text, color, altitude = 0, offset = 0) {
+    const element = document.createElement("div");
+    element.className = "map-reference-label";
+    element.style.setProperty("--reference-color", color);
+    element.textContent = text;
+    const marker = new maplibregl.Marker({element, anchor:"center"})
+      .setLngLat(point).addTo(map);
+    marker.referenceAltitude = altitude;
+    marker.referenceOffset = offset;
+    mapReferenceMarkers.push(marker);
+  }
+  const center = geometryCenter(feature.geometry);
+  if (height != null) mark(center, "Cálculo · " + meters(height), "#93620e", height);
+  for (const band of scene.bands) {
+    if (band.geometry.coordinates.length)
+      mark(Retiros.labelPoint(band.geometry), band.width ? "Retiro · " + meters(band.width) : "Retiro · verificar ancho", band.color);
+  }
+  for (const road of scene.roads)
+    mark(geometryCenter(road.geometry), road.properties.name + " · " + meters(road.properties.width), "#536b73");
+  if (sloIsActive()) mark(center, "SLO · " + meters(sloLimit), "#2868a0", sloLimit);
+  positionMapReferences();
+}
+
+function projectAtHeight(location, altitude) {
+  const transform = map.transform;
+  const coordinate = maplibregl.MercatorCoordinate.fromLngLat(location);
+  if (transform.coordinatePoint && transform._pixelMatrix3D)
+    return transform.coordinatePoint(coordinate, altitude, transform._pixelMatrix3D);
+  const ground = map.project(location);
+  const scale = 512 * 2 ** map.getZoom() * coordinate.meterInMercatorCoordinateUnits();
+  return {x:ground.x, y:ground.y - altitude * scale * Math.sin(map.getPitch() * Math.PI / 180)};
+}
+
+function positionMapReferences() {
+  if (fittingMapCamera) return;
+  for (const marker of mapReferenceMarkers) {
+    const location = marker.getLngLat();
+    const ground = map.project(location);
+    const elevated = projectAtHeight(location, marker.referenceAltitude);
+    marker.setOffset([elevated.x - ground.x, elevated.y - ground.y + marker.referenceOffset]);
+  }
+}
+
+$("sloCard").addEventListener("toggle", () => {
+  syncSloVolume();
+  renderMapReferences();
+  if (!mapReferenceData || !ui.detailPanel.classList.contains("is-open")) return;
+  if (sloIsActive()) focusSloView();
+  else focusFeature(mapReferenceData.feature);
+});
+map.on("move", positionMapReferences);
+
 function updateCalculation() {
   if (!state.selectedFeature) return;
   const feature = state.selectedFeature;
   const zone = feature.properties.zona;
   const roadWidth = clamp(numberValue(ui.roadWidth, 20), 6, 80);
-  const retreat = clamp(numberValue(ui.retreat, 0), 0, 30);
+  let retreat = clamp(numberValue(ui.retreat, 0), 0, 30);
   const floorHeight = clamp(numberValue(ui.floorHeight, 3), 2.4, 5);
   const p = parametersFor(zone, state.currentUse, roadWidth);
   const lotArea = featureArea(feature);
   renderBaseHeightFormula(zone, p);
   const activeRoad = state.roadCandidates[ui.roadSelect.value]?.road;
-  const scene = ParcelScene.prepare(feature, activeRoad, roadWidth, retreat, Retiros.forFeature(feature).fronts, state.roadCandidates);
+  const matches = Retiros.forFeature(feature).fronts;
+  const automatic = retreat === defaultRetreat(feature);
+  const scene = ParcelScene.prepare(feature, activeRoad, roadWidth, automatic && matches.length ? null : retreat, matches, state.roadCandidates);
+  if (automatic && matches.length && scene) {
+    retreat = scene.fronts[0].setback;
+    ui.retreat.value = retreat;
+  }
   const sloLimit = SLO.limit(SLO.forFeature(feature));
   if (scene?.fronts.length > 1) {
     const [first,second] = scene.fronts.map(f=>f.match.width);
@@ -872,7 +984,7 @@ function updateCalculation() {
   }
 
   if (!p) {
-    ParcelScene.update(feature, activeRoad, roadWidth, scene, null, sloLimit);
+
     renderHeightBreakdown({ feature, parameters: null });
     state.lastModel = null;
     ui.mapModelHud.classList.add("is-hidden");
@@ -881,6 +993,7 @@ function updateCalculation() {
     ui.notice.classList.remove("is-hidden");
     fillMetrics({ lotArea });
     clearMapModel();
+    updateMapReferences(feature, scene, null, sloLimit);
     return;
   }
   ui.mapModelHud.classList.remove("is-hidden");
@@ -895,10 +1008,10 @@ function updateCalculation() {
   const baseHeight = p.heightFactor * (roadWidth + retreat);
   const heightMultiplier = epapEnabled ? clamp(authorizedCe / p.ceBase, 1, 1.4) : 1;
   const maxHeight = Math.min(baseHeight * heightMultiplier, sloLimit ?? Infinity);
-  ParcelScene.update(feature, activeRoad, roadWidth, scene, maxHeight, sloLimit);
+  updateMapReferences(feature, scene, maxHeight, sloLimit);
   if (!state.modelEditorOpen && scene) {
     map.getSource("parcel-setbacks")?.setData({type:"FeatureCollection",features:scene.bands
-      .filter(b=>b.rings.length).map(b=>({type:"Feature",geometry:b.geometry,properties:{color:b.color}}))});
+      .filter(b=>b.geometry.coordinates.length).map(b=>({type:"Feature",geometry:b.geometry,properties:{color:b.color}}))});
     map.getSource("parcel-envelope")?.setData({type:"Feature",geometry:scene.geometry,properties:{height:maxHeight}});
     if (state.ready) map.setFilter("cabida-model", ["!=", ["get","lotId"], String(feature.properties.id)]);
   }
@@ -1280,6 +1393,12 @@ function fitMorphologyToPolygon(lotPolygon, template, occupancy, turns) {
 }
 
 function buildModelBaseFootprint(model, shapeOverride = null) {
+  const candidate = buildUnrestrictedModelBaseFootprint(model, shapeOverride);
+  if (!candidate || !Retiros.forFeature(model.feature).bands.length) return candidate;
+  return Retiros.restrict(model.feature, candidate);
+}
+
+function buildUnrestrictedModelBaseFootprint(model, shapeOverride = null) {
   const shape = shapeOverride || state.modelShapes.get(String(model.values.lotId)) || { type: "lot", orientation: 0 };
   const occupancy = Math.max(0.05, 1 - model.values.freeArea / 100);
   if (!shape.type || shape.type === "lot") return scaleGeometry(model.feature.geometry, Math.sqrt(occupancy));
@@ -1299,7 +1418,11 @@ function buildModelBaseFootprint(model, shapeOverride = null) {
 }
 
 function getModelBaseFootprint(model) {
-  return buildModelBaseFootprint(model) || scaleGeometry(model.feature.geometry, Math.sqrt(Math.max(0.05, 1 - model.values.freeArea / 100)));
+  const base = buildModelBaseFootprint(model);
+  if (base) return base;
+  const allowed = Retiros.buildableForFeature(model.feature);
+  const fallback = scaleGeometry(allowed, Math.sqrt(Math.max(0.05, 1 - model.values.freeArea / 100)));
+  return Retiros.restrict(model.feature, fallback) || allowed;
 }
 
 function modelFaceContext(model, zoneIndex = 0) {
@@ -1374,7 +1497,7 @@ function constrainWallFaceOffsets(model, baseGeometry, face, startOffsets, desir
       if (Math.abs(value) < 0.005) delete offsets[edge.key]; else offsets[edge.key] = value;
     }
     const geometry = applyWallOffsets(baseGeometry, offsets);
-    return footprintRespectsLotAndArea(geometry, model.feature.geometry, maxArea, baseGeometry) ? offsets : null;
+    return footprintRespectsLotAndArea(geometry, Retiros.buildableForFeature(model.feature), maxArea, baseGeometry) ? offsets : null;
   };
   let factor = 1; let offsets = at(factor);
   if (!offsets) {
@@ -2179,7 +2302,7 @@ function applyModelMorphology(type, orientation = null) {
     const nextZone = { ...previous, type, orientation: clamp(Number(orientation ?? previous.orientation) || 0, 0, 3) };
     const footprint = buildModelBaseFootprint(model, nextZone);
     const maxArea = model.values.lotArea * Math.max(0.05, 1 - model.values.freeArea / 100);
-    if (!footprint || !footprintRespectsLotAndArea(footprint, model.feature.geometry, maxArea, footprint)) {
+    if (!footprint || !footprintRespectsLotAndArea(footprint, Retiros.buildableForFeature(model.feature), maxArea, footprint)) {
       ui.modelFaceLimitHint.textContent = "La forma no cabe dentro del lote seleccionado.";
       return;
     }
@@ -2204,7 +2327,7 @@ function applyModelMorphology(type, orientation = null) {
   if (type !== current.type || next.orientation !== current.orientation) state.wallEdits.delete(id);
   const base = buildModelBaseFootprint(model);
   const maxFootprintArea = model.values.lotArea * Math.max(0.05, 1 - model.values.freeArea / 100);
-  if (!base || !footprintRespectsLotAndArea(base, model.feature.geometry, maxFootprintArea, base)) {
+  if (!base || !footprintRespectsLotAndArea(base, Retiros.buildableForFeature(model.feature), maxFootprintArea, base)) {
     if (hadShape) state.modelShapes.set(id, current); else state.modelShapes.delete(id);
     if (Object.keys(before.walls).length) state.wallEdits.set(id, before.walls); else state.wallEdits.delete(id);
     renderModelEditor();
@@ -2247,7 +2370,7 @@ function applyModelShapeParameter(key, rawValue) {
   const next = { ...current, [key]: clamp(Number(rawValue) || 10, 10, 70) };
   const footprint = buildModelBaseFootprint(model, next);
   const maxArea = model.values.lotArea * Math.max(0.05, 1 - model.values.freeArea / 100);
-  if (!footprint || !footprintRespectsLotAndArea(footprint, model.feature.geometry, maxArea, footprint)) {
+  if (!footprint || !footprintRespectsLotAndArea(footprint, Retiros.buildableForFeature(model.feature), maxArea, footprint)) {
     renderModelEditor(); return;
   }
   if (state.selectedShapeZone) {
@@ -2336,6 +2459,7 @@ function finishModelDrag() {
 }
 
 function clearMapModel() {
+  clearMapReferences();
   map.getSource("parcel-setbacks")?.setData(emptyCollection());
   map.getSource("parcel-envelope")?.setData(emptyCollection());
   if (state.ready) map.setFilter("cabida-model", null);
@@ -2352,11 +2476,78 @@ function geometryBounds(geometry) {
   ], [Infinity, Infinity, -Infinity, -Infinity]);
 }
 
+function focusSloView() {
+  const data = mapReferenceData;
+  if (!data || data.sloLimit == null) return;
+  map.stop();
+  const original = {
+    center: map.getCenter(), zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing(),
+  };
+  const bounds = geometryBounds(data.feature.geometry);
+  const canvas = map.getCanvas();
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  if (!width || !height) return;
+  const panelWidth = ui.detailPanel.getBoundingClientRect().width;
+  const right = window.innerWidth > 760 ? panelWidth + 75 : 25;
+  const padding = {top:65, bottom:55, left:75, right};
+  const camera = map.cameraForBounds([[bounds[0],bounds[1]],[bounds[2],bounds[3]]], {
+    padding, maxZoom:map.getMaxZoom(), bearing:original.bearing,
+  });
+  if (!camera) return;
+  const points = allGeometryPoints(data.feature.geometry);
+  const targetX = (padding.left + width - padding.right) / 2;
+  const targetY = (padding.top + height - padding.bottom) / 2;
+  let low = map.getMinZoom(), high = Math.min(map.getMaxZoom(), camera.zoom + 1);
+  let best = null;
+  fittingMapCamera = true;
+  try {
+    for (let attempt=0; attempt<15; attempt++) {
+      const zoom = (low+high)/2;
+      map.jumpTo({center:camera.center, zoom, pitch:48, bearing:original.bearing});
+      let fits = false;
+      for (let iteration=0; iteration<6; iteration++) {
+        const transform = map.transform;
+        const matrix = transform._pixelMatrix3D;
+        if (matrix && points.some(point=>{
+          const coordinate = maplibregl.MercatorCoordinate.fromLngLat(point);
+          const w = matrix[3]*coordinate.x*transform.worldSize + matrix[7]*coordinate.y*transform.worldSize
+            + matrix[11]*data.sloLimit + matrix[15];
+          return w <= 0;
+        })) {
+          fits = false;
+          break;
+        }
+        const projected = points.flatMap(point=>[projectAtHeight(point,0), projectAtHeight(point,data.sloLimit)]);
+        if (projected.some(p=>!Number.isFinite(p.x) || !Number.isFinite(p.y))) break;
+        const xs = projected.map(p=>p.x), ys = projected.map(p=>p.y);
+        const left = Math.min(...xs), edge = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
+        fits = left >= padding.left && edge <= width-padding.right
+          && top >= padding.top && bottom <= height-padding.bottom;
+        const dx = (left+edge)/2-targetX, dy = (top+bottom)/2-targetY;
+        if (Math.abs(dx)+Math.abs(dy)<2 || iteration===5) break;
+        const center = map.unproject([
+          width/2 + Math.max(-width*0.3,Math.min(width*0.3,dx)),
+          height/2 + Math.max(-height*0.3,Math.min(height*0.3,dy)),
+        ]);
+        map.jumpTo({center});
+      }
+      if (fits) {
+        low = zoom;
+        best = {center:map.getCenter(), zoom, pitch:48, bearing:original.bearing};
+      } else high = zoom;
+    }
+  } finally {
+    map.jumpTo(original);
+    fittingMapCamera = false;
+  }
+  if (best) map.easeTo({...best, duration:750});
+}
+
 function focusFeature(feature, animate = true) {
   const bounds = geometryBounds(feature.geometry);
   map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], {
-    padding: { top: 120, bottom: 150, left: 120, right: 120 },
-    maxZoom: 18.3,
+    padding: { top: 70, bottom: 65, left: 55, right: window.innerWidth > 760 ? ui.detailPanel.getBoundingClientRect().width + 45 : 35 },
+    maxZoom: map.getMaxZoom(),
     pitch: feature.properties.cod_lote ? 48 : 0,
     bearing: 0,
     duration: animate ? 900 : 0,
@@ -2389,9 +2580,13 @@ function fitDistrict() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function setDetailPanel(open) {
-  if (!open) ParcelScene.close();
   ui.detailPanel.classList.toggle("is-open", open);
   ui.detailPanel.inert = !open;
+  if (!open && $("sloCard").open) {
+    $("sloCard").open = false;
+    syncSloVolume();
+    renderMapReferences();
+  }
   document.querySelector(".map-shell").classList.toggle("has-detail-open", open);
   ui.togglePanel.setAttribute("aria-expanded", String(open));
   if (open) { setOpacityPanel(false); ui.closeDetail.focus({ preventScroll: true }); }
@@ -2417,13 +2612,25 @@ $("roadsVisibility").addEventListener("click", () => {
   const button = $("roadsVisibility");
   const visible = button.getAttribute("aria-pressed") !== "true";
   button.setAttribute("aria-pressed", String(visible));
-  for (const layer of ["roads", "roads-casing", "road-selected", "red-vial", "red-vial-casing", "search-road-line", "search-road-halo"]) {
+  for (const layer of ["roads", "roads-casing", "road-selected", "red-vial", "red-vial-casing", "search-road-line", "search-road-halo", "parcel-roads"]) {
     if (map.getLayer(layer)) map.setLayoutProperty(layer, "visibility", visible ? "visible" : "none");
   }
 });
+$("allLots3dButton").addEventListener("click", () => {
+  if (!state.ready) return;
+  state.allLots3dActive = !state.allLots3dActive;
+  const button = $("allLots3dButton");
+  button.setAttribute("aria-pressed", String(state.allLots3dActive));
+  button.classList.toggle("is-active", state.allLots3dActive);
+  for (const id of ["lots-fill", "lots-sustainable-hatch"])
+    map.setLayoutProperty(id, "visibility", state.allLots3dActive ? "none" : "visible");
+  for (const id of ["lots-3d", "lots-3d-outline"])
+    map.setLayoutProperty(id, "visibility", state.allLots3dActive ? "visible" : "none");
+  map.easeTo({pitch: state.allLots3dActive ? 48 : 0, duration: 650});
+});
 $("modifyPolygonButton").addEventListener("click", () => {
   if (!state.selectedFeature || state.selectedFeatures.length !== 1) return;
-  ParcelScene.close();
+
   map.getSource("parcel-envelope")?.setData(emptyCollection());
   map.getSource("parcel-setbacks")?.setData(emptyCollection());
   map.setFilter("cabida-model", null);
@@ -2587,8 +2794,7 @@ map.on("mouseup", finishModelDrag);
 window.addEventListener("mouseup", finishModelDrag);
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
-    if (!$("parcelScene").hidden) ParcelScene.close();
-    else if (state.modelEditorOpen) closeLotEditor();
+    if (state.modelEditorOpen) closeLotEditor();
     else {
       setDetailPanel(false);
       setOpacityPanel(false);
@@ -2643,7 +2849,7 @@ ui.results.addEventListener("click", (event) => {
     const bounds=new maplibregl.LngLatBounds();
     for(const line of linesFromGeometry(road.geometry)) for(const point of line) bounds.extend(point);
     if(bounds.isEmpty()) return;
-    ParcelScene.close();
+
     setDetailPanel(false);
     if($("roadsVisibility").getAttribute("aria-pressed")!=="true") $("roadsVisibility").click();
     resetRoadHighlight();

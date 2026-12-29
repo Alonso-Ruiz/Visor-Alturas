@@ -50,16 +50,10 @@
 
         <div class="map-toolbar" aria-label="Herramientas del visor">
           <button id="opacityButton" type="button" title="Controlar transparencia" aria-label="Controlar transparencia" aria-controls="opacityPanel" aria-expanded="false"><i class="fa-solid fa-circle-half-stroke" aria-hidden="true"></i><span>Transparencia</span></button>
+          <button id="allLots3dButton" type="button" aria-pressed="false"><i class="fa-solid fa-cubes" aria-hidden="true"></i><span>3D</span></button>
           <button id="roadsVisibility" disabled type="button" aria-pressed="true"><i class="fa-solid fa-road" aria-hidden="true"></i><span>Vías</span></button>
         </div>
-        <section id="parcelScene" hidden role="dialog" aria-labelledby="sceneTitle">
-          <header><h2 id="sceneTitle">Modelo del lote</h2><div class="scene-controls">
-            <button id="sceneZoomOut" aria-label="Alejar modelo" type="button">−</button>
-            <button id="sceneZoomIn" aria-label="Acercar modelo" type="button">+</button>
-            <button id="sceneClose" aria-label="Cerrar modelo" type="button">×</button>
-          </div></header>
-          <canvas id="sceneCanvas" aria-label="Vista tridimensional del lote"></canvas><footer id="sceneCaption"></footer>
-        </section><section id="opacityPanel" class="opacity-popover is-hidden" aria-label="Transparencia del mapa">
+<section id="opacityPanel" class="opacity-popover is-hidden" aria-label="Transparencia del mapa">
           <div class="panel-heading"><strong>Transparencia del mapa</strong><button id="closeOpacity" type="button" aria-label="Cerrar transparencia"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
           <label for="satelliteOpacityInput">Imagen satelital <output id="satelliteOpacityOutput">50%</output></label>
           <input id="satelliteOpacityInput" type="range" min="0" max="100" value="50" />
@@ -402,7 +396,12 @@
     <script src="assets/js/zoning.js"></script>
     <script src="assets/js/slo.js"></script>
     <script src="assets/data/retiros-lineas.js"></script>
+    <script src="assets/data/retiros-poligonos.js"></script>
+    <script src="assets/vendor/polygon-clipping/polygon-clipping.umd.min.js"></script>
     <script src="assets/js/retiros.js"></script>
+    <script src="assets/vendor/clipper.js"></script>
     <script src="assets/js/zoning-parameters.js"></script>
-    <script src="assets/js/parcel-scene.js"></script><script src="assets/js/app.js"></script>  </body>
+    <script src="assets/js/parcel-scene.js"></script>
+    <script src="assets/js/slo-hatching.js"></script>
+    <script src="assets/js/app.js"></script>  </body>
 </html>
