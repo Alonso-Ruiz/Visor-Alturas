@@ -164,6 +164,8 @@ const state = {
   ready: false,
 };
 
+const mobileMap = window.matchMedia("(pointer: coarse), (max-width: 760px)").matches;
+let insetLotsLoaded = false;
 const map = new maplibregl.Map({
   container: "map",
   center: [-76.995, -12.096],
@@ -176,7 +178,8 @@ const map = new maplibregl.Map({
   dragRotate: false,
   pitchWithRotate: true,
   touchPitch: true,
-  canvasContextAttributes: { antialias: true, preserveDrawingBuffer: true },
+  pixelRatio: mobileMap ? Math.min(window.devicePixelRatio || 1, 1.5) : undefined,
+  canvasContextAttributes: { antialias: !mobileMap, preserveDrawingBuffer: true },
   style: {
     version: 8,
     sources: {
@@ -292,7 +295,11 @@ function loadData() {
 
 function installMapLayers() {
   map.addSource("lots", { type: "geojson", data: state.collection });
-  map.addSource("lots-3d-inset", { type: "geojson", data: buildInsetLotCollection(state.collection) });
+  map.addSource("lots-3d-inset", { type: "geojson", data: emptyCollection() });
+  if (state.allLots3dActive) {
+    map.getSource("lots-3d-inset").setData(buildInsetLotCollection(state.collection));
+    insetLotsLoaded = true;
+  }
   map.addLayer({ id: "lots-fill", type: "fill", source: "lots", layout: { visibility: state.allLots3dActive ? "none" : "visible" }, paint: { "fill-color": zoneColorExpression(), "fill-opacity": 1 } });
   // Sustainable DUS categories use diagonal hatching in the supplied legend.
   const hatch = new Uint8Array(16 * 16 * 4);
@@ -416,8 +423,16 @@ function installMapLayers() {
 
   const popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 12, className: "lot-popup" });
   map.getCanvas().addEventListener("mouseleave", () => popup.remove());
+  let hoverFrame = 0, hoverEvent = null;
+  map.on("movestart", () => { popup.remove(); hoverEvent = null; });
   map.on("mousemove", (event) => {
-    if (state.modelPreviewActive) { popup.remove(); return; }
+    if (mobileMap || map.isMoving() || state.modelPreviewActive) { popup.remove(); return; }
+    hoverEvent = event;
+    if (hoverFrame) return;
+    hoverFrame = requestAnimationFrame(() => {
+    hoverFrame = 0;
+    const event = hoverEvent;
+    if (!event || map.isMoving()) return;
     const lotFeature = map.queryRenderedFeatures(event.point, { layers: [state.allLots3dActive ? "lots-3d" : "lots-fill"] })[0];
     map.getCanvas().style.cursor = state.activeModelDrag ? (state.activeModelDrag.type === "wall" ? "move" : "ns-resize") : (state.pushPullMode ? "crosshair" : (lotFeature ? "pointer" : ""));
     if (!lotFeature) {
@@ -426,6 +441,7 @@ function installMapLayers() {
     }
     const lot = state.featureById.get(String(lotFeature.properties.id));
     if (lot) popup.setLngLat(event.lngLat).setHTML(`<b>${lot.properties.cod_lote ? `Lote ${escapeHtml(lot.properties.cod_lote)}` : "Área sin código"}</b><br>${escapeHtml(lot.properties.zona_mapa_dus || "Sin clasificación")} · ${nf0.format(featureArea(lot))} m²`).addTo(map);
+    });
   });
   map.on("click", (event) => {
     popup.remove();
@@ -689,7 +705,7 @@ function selectFeature(feature, zoom = true, additive = false, range = false) {
     modifyButton.classList.toggle("is-hidden", state.selectedFeatures.length !== 1);
   }
   ui.print.disabled = false;
-  ui.printDetail.disabled = false;
+
 
   configureUses(props.zona);
   detectRoads(feature);
@@ -736,6 +752,34 @@ function renderDusZoning(feature) {
   $("registeredSector").textContent = p.sector === "" ? "—" : String(p.sector);
   $("registeredArea").textContent = p.area_m2 != null
     ? `${new Intl.NumberFormat("es-PE", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(p.area_m2)} m²` : "—";
+}
+
+let parkBoundsCache = null;
+function facesPark(feature, road, width, front) {
+  if (!road || !front) return false;
+  if (!parkBoundsCache) parkBoundsCache = state.features.filter(f => f.properties.zona_mapa_dus === "ZRP")
+    .map(f => ({geometry:f.geometry, bounds:geometryBounds(f.geometry)}));
+  const ring = polygonsFromGeometry(feature.geometry)[front.part]?.[0];
+  if (!ring || !ring[front.edge + 1]) return false;
+  const a=ring[front.edge], b=ring[front.edge+1], sx=111320*Math.cos(a[1]*Math.PI/180), sy=110540;
+  const dx=(b[0]-a[0])*sx, dy=(b[1]-a[1])*sy, len=Math.hypot(dx,dy);
+  if (!len) return false;
+  const winding=Math.sign(ring.slice(1).reduce((sum,p,i)=>sum+(ring[i][0]-a[0])*(p[1]-a[1])-(p[0]-a[0])*(ring[i][1]-a[1]),0));
+  const nx=dy/len*winding, ny=-dx/len*winding;
+  const midpoint=[(a[0]+b[0])/2,(a[1]+b[1])/2];
+  const distance=Math.min(...linesFromGeometry(road.geometry).flatMap(line=>line.slice(1).map((p,i)=>distancePointSegmentMeters(midpoint,line[i],p))));
+  if (distance>width+5) return false;
+  let hits=0;
+  for (const t of [0.2,0.5,0.8]) {
+    let hit=false;
+    for (const extra of [1,3,6]) {
+      const point=[a[0]+(b[0]-a[0])*t+nx*(width+extra)/sx,a[1]+(b[1]-a[1])*t+ny*(width+extra)/sy];
+      if (parkBoundsCache.some(({geometry,bounds:[x,y,X,Y]})=>point[0]>=x && point[0]<=X && point[1]>=y && point[1]<=Y &&
+        polygonsFromGeometry(geometry).some(poly=>pointInGeoRing(point,poly[0]) && !poly.slice(1).some(r=>pointInGeoRing(point,r))))) {hit=true;break;}
+    }
+    if (hit) hits++;
+  }
+  return hits>=2;
 }
 
 function calculationRetreat(feature, fallback = 0) {
@@ -995,7 +1039,11 @@ $("sloCard").addEventListener("toggle", () => {
   if (sloIsActive()) focusSloView();
   else focusFeature(mapReferenceData.feature);
 });
-map.on("move", positionMapReferences);
+let referenceFrame = 0;
+map.on("move", () => {
+  if (!mapReferenceMarkers.length || referenceFrame) return;
+  referenceFrame = requestAnimationFrame(() => { referenceFrame = 0; positionMapReferences(); });
+});
 
 function updateCalculation() {
   if (!state.selectedFeature) return;
@@ -1049,7 +1097,8 @@ function updateCalculation() {
   const authorizedCe = Math.min(p.ceMax, p.ceBase + cea);
   const bonusProgress = p.ceMax > p.ceBase ? (authorizedCe - p.ceBase) / (p.ceMax - p.ceBase) : 0;
   const footprintRatio = Math.max(0.05, 1 - p.freeArea / 100);
-  const baseHeight = p.heightFactor * (roadWidth + retreat);
+  const parkFront = matches.some(front => facesPark(feature, activeRoad, roadWidth, front));
+  const baseHeight = p.heightFactor * (roadWidth + retreat * (parkFront ? 2 : 1));
   const heightMultiplier = epapEnabled ? clamp(authorizedCe / p.ceBase, 1, 1.4) : 1;
   const maxHeight = Math.min(baseHeight * heightMultiplier, sloLimit ?? Infinity);
   updateMapReferences(feature, scene, maxHeight, sloLimit);
@@ -1059,7 +1108,7 @@ function updateCalculation() {
     map.getSource("parcel-envelope")?.setData({type:"Feature",geometry:scene.geometry,properties:{height:maxHeight}});
     if (state.ready) map.setFilter("cabida-model", ["!=", ["get","lotId"], String(feature.properties.id)]);
   }
-  renderHeightBreakdown({ feature, parameters: p, roadWidth, retreat, baseHeight, maxHeight });
+  renderHeightBreakdown({ feature, parameters: p, roadWidth, retreat, baseHeight, maxHeight, parkFront });
   const floorsByCe = Math.max(1, Math.floor(authorizedCe / footprintRatio + 1e-7));
   const floorsByHeight = Math.max(1, Math.floor(maxHeight / floorHeight + 1e-7));
   const floors = Math.max(1, Math.min(floorsByCe, floorsByHeight));
@@ -1098,8 +1147,9 @@ function updateCalculation() {
     if (!selectedParams) return null;
     const selectedAuthorizedCe = Math.min(selectedParams.ceMax, selectedParams.ceBase + cea);
     const selectedRetreat = selected === feature ? retreat : calculationRetreat(selected, defaultRetreat(selected));
+    const selectedPark = selected === feature ? parkFront : Retiros.forFeature(selected).fronts.some(front => facesPark(selected, activeRoad, roadWidth, front));
     const selectedHeight = Math.min(
-      selectedParams.heightFactor * (roadWidth + selectedRetreat) * (epapEnabled ? clamp(selectedAuthorizedCe / selectedParams.ceBase, 1, 1.4) : 1),
+      selectedParams.heightFactor * (roadWidth + selectedRetreat * (selectedPark ? 2 : 1)) * (epapEnabled ? clamp(selectedAuthorizedCe / selectedParams.ceBase, 1, 1.4) : 1),
       SLO.limit(SLO.forFeature(selected)) ?? Infinity,
     );
     const selectedFootprintRatio = Math.max(0.05, 1 - selectedParams.freeArea / 100);
@@ -1132,7 +1182,7 @@ function renderBaseHeightFormula(zone, parameters) {
   });
 }
 
-function renderHeightBreakdown({ feature, parameters, roadWidth, retreat, baseHeight, maxHeight }) {
+function renderHeightBreakdown({ feature, parameters, roadWidth, retreat, baseHeight, maxHeight, parkFront }) {
   const fmt = (n, digits = 2) => new Intl.NumberFormat("es-PE", { maximumFractionDigits: digits }).format(n);
   const p = feature.properties;
   $("heightBreakdownLot").textContent = `Lote ${p.cod_lote || p.id} · ${p.zona}`;
@@ -1141,7 +1191,8 @@ function renderHeightBreakdown({ feature, parameters, roadWidth, retreat, baseHe
   $("heightSummaryValue").textContent = parameters ? `${fmt(maxHeight)} m` : "—";
   if (!parameters) return;
   $("heightInputs").textContent = `a = ${fmt(roadWidth)} m de vía · r = ${fmt(retreat)} m de retiro efectivo`;
-  $("heightBaseStep").textContent = `Altura base · ${fmt(parameters.heightFactor, 1)} × (${fmt(roadWidth)} + ${fmt(retreat)}) = ${fmt(baseHeight)} m`;
+  const retreatTerm = parkFront ? `2 × ${fmt(retreat)}` : fmt(retreat);
+  $("heightBaseStep").textContent = `Altura base · ${fmt(parameters.heightFactor, 1)} × (${fmt(roadWidth)} + ${retreatTerm}) = ${fmt(baseHeight)} m${parkFront ? " · Frente a parque o plaza" : ""}`;
   $("heightBreakdownTotal").textContent = `${fmt(maxHeight)} m`;
   const adjusted = Math.abs(maxHeight - baseHeight) > 0.005;
   $("heightBreakdownLimitNote").textContent = adjusted ? "El resultado incluye los ajustes y límites aplicables al lote." : "";
@@ -1149,51 +1200,9 @@ function renderHeightBreakdown({ feature, parameters, roadWidth, retreat, baseHe
 }
 
 function fillMetrics(values) {
-  const dash = "—";
-  ui.lotArea.textContent = values.lotArea ? nf0.format(values.lotArea) : dash;
-  ui.freeArea.textContent = values.freeArea ?? dash;
-  ui.baseCe.textContent = values.baseCe != null ? nf1.format(values.baseCe) : dash;
-  ui.authorizedCe.textContent = values.authorizedCe != null ? nf1.format(values.authorizedCe) : dash;
-  ui.buildableArea.textContent = values.buildableArea != null ? nf0.format(values.buildableArea) : dash;
-  ui.height.textContent = values.height != null ? nf1.format(values.height) : dash;
-  ui.floors.textContent = values.floors ?? dash;
-  ui.density.textContent = values.density != null ? nf0.format(values.density) : dash;
-  ui.roadBand.textContent = values.roadBand || "Sin tabla";
-
-  const freeArea = Number(values.freeArea);
-  const epap = Number(values.epapPercent) || 0;
-  const occupation = Number.isFinite(freeArea) ? Math.max(0, 100 - freeArea) : 0;
-  setDonut(ui.occupationDonut, ui.occupationLabel, occupation, "#08794d");
-  setDonut(ui.freeAreaDonut, ui.freeAreaLabel, Number.isFinite(freeArea) ? freeArea : 0, "#75b993");
-  setDonut(ui.epapDonut, ui.epapLabel, epap, "#dc9d3b");
-  ui.modelFloors.textContent = values.floors ?? dash;
-  ui.modelHeight.textContent = values.height != null ? nf1.format(values.height) : dash;
-  ui.modelArea.textContent = values.buildableArea != null ? nf0.format(values.buildableArea) : dash;
-
-  const baseBuildable = Number(values.baseBuildableArea) || 0;
-  const authorizedBuildable = Number(values.buildableArea) || 0;
-  const maximumBuildable = Math.max(Number(values.maxBuildableArea) || 0, authorizedBuildable, baseBuildable, 1);
-  ui.baseBuildableLabel.textContent = baseBuildable ? `${nf0.format(baseBuildable)} m²` : "— m²";
-  ui.authorizedBuildableLabel.textContent = authorizedBuildable ? `${nf0.format(authorizedBuildable)} m²` : "— m²";
-  ui.baseBuildableBar.style.width = `${clamp((baseBuildable / maximumBuildable) * 100, 0, 100)}%`;
-  ui.authorizedBuildableBar.style.width = `${clamp((authorizedBuildable / maximumBuildable) * 100, 0, 100)}%`;
-  const additionalArea = Math.max(0, authorizedBuildable - baseBuildable);
-  const additionalPercent = baseBuildable ? (additionalArea / baseBuildable) * 100 : 0;
-  ui.bonusSummary.textContent = additionalArea > 0
-    ? `EPAP incorpora ${nf0.format(additionalArea)} m² de edificabilidad adicional (${nf1.format(additionalPercent)}% sobre el escenario base).`
-    : "El escenario actual mantiene la edificabilidad base.";
-
-  ui.lotCompliance.className = "compliance";
-  if (values.lotMin != null) {
-    const required = values.epapLotMin || values.lotMin;
-    const ok = values.lotArea >= required;
-    ui.lotCompliance.textContent = ok ? "Cumple área mínima" : "Área menor a la mínima";
-    ui.lotCompliance.classList.add(ok ? "ok" : "warn");
-    ui.lotMinimum.textContent = `${values.epapLotMin ? "Mínimo para EPAP" : "Lote normativo"}: ${nf0.format(required)} m²`;
-  } else {
-    ui.lotCompliance.textContent = dash;
-    ui.lotMinimum.textContent = "Lote normativo: —";
-  }
+  ui.modelFloors.textContent = values.floors ?? "—";
+  ui.modelHeight.textContent = values.height != null ? nf1.format(values.height) : "—";
+  ui.modelArea.textContent = values.buildableArea != null ? nf0.format(values.buildableArea) : "—";
 }
 
 function setDonut(element, label, value, color) {
@@ -2532,8 +2541,11 @@ function focusSloView() {
   const width = canvas.clientWidth, height = canvas.clientHeight;
   if (!width || !height) return;
   const panelWidth = ui.detailPanel.getBoundingClientRect().width;
-  const right = window.innerWidth > 760 ? panelWidth + 75 : 25;
-  const padding = {top:65, bottom:55, left:75, right};
+  const mobile = window.innerWidth <= 760;
+  const right = mobile ? 14 : panelWidth + 75;
+  const padding = mobile
+    ? {top:85, bottom:Math.max(55, ui.detailPanel.getBoundingClientRect().height + 14), left:14, right}
+    : {top:65, bottom:55, left:75, right};
   const camera = map.cameraForBounds([[bounds[0],bounds[1]],[bounds[2],bounds[3]]], {
     padding, maxZoom:map.getMaxZoom(), bearing:original.bearing,
   });
@@ -2663,6 +2675,10 @@ $("roadsVisibility").addEventListener("click", () => {
 $("allLots3dButton").addEventListener("click", () => {
   if (!state.ready) return;
   state.allLots3dActive = !state.allLots3dActive;
+  if (state.allLots3dActive && !insetLotsLoaded) {
+    map.getSource("lots-3d-inset").setData(buildInsetLotCollection(state.collection));
+    insetLotsLoaded = true;
+  }
   const button = $("allLots3dButton");
   button.setAttribute("aria-pressed", String(state.allLots3dActive));
   button.classList.toggle("is-active", state.allLots3dActive);
@@ -2952,28 +2968,43 @@ function updateEpapRules() {
 ui.epapType.addEventListener("change", updateEpapRules);
 ui.epapCondition.addEventListener("change", updateEpapRules);
 
+function preparePrintSheet() {
+  if (!state.selectedFeature) return;
+  document.getElementById("printSheet")?.remove();
+  const sheet = document.createElement("section");
+  sheet.id = "printSheet";
+  const title = document.createElement("h1");
+  title.textContent = "Ficha del lote";
+  sheet.append(title);
+  for (const card of ui.detailPanel.querySelectorAll(".inspector-card")) {
+    if (card.classList.contains("is-hidden") || getComputedStyle(card).display === "none") continue;
+    const section = document.createElement("section");
+    const heading = document.createElement("h2");
+    heading.textContent = card.querySelector(".inspector-summary span")?.textContent || "";
+    section.append(heading);
+    const body = card.querySelector(".inspector-body")?.cloneNode(true);
+    if (!body) continue;
+    body.querySelectorAll(".is-hidden, [hidden], .height-input-editor, button, select, input, label").forEach(el => el.remove());
+    body.querySelectorAll("details").forEach(el => el.remove());
+    body.querySelectorAll("[id]").forEach(el => el.removeAttribute("id"));
+    section.append(body);
+    sheet.append(section);
+  }
+  document.body.append(sheet);
+}
+
 function printTechnicalSheet() {
   if (!state.selectedFeature) return;
   const previousTitle = document.title;
-  document.title = `Ficha_${state.selectedFeature.properties.zona}_ID_${state.selectedFeature.properties.id}_San_Borja`;
+  document.title = `Ficha_${state.selectedFeature.properties.id}_San_Borja`;
+  preparePrintSheet();
   window.print();
-  window.setTimeout(() => { document.title = previousTitle; }, 600);
+  document.title = previousTitle;
 }
-
-let printDisclosureState = [];
-window.addEventListener("beforeprint", () => {
-  printDisclosureState = [...document.querySelectorAll(".detail-panel .inspector-card")].map((element) => [element, element.open]);
-  for (const [element] of printDisclosureState) element.open = true;
-});
-window.addEventListener("afterprint", () => {
-  for (const [element, wasOpen] of printDisclosureState) element.open = wasOpen;
-  printDisclosureState = [];
-});
-
+window.addEventListener("beforeprint", preparePrintSheet);
+window.addEventListener("afterprint", () => document.getElementById("printSheet")?.remove());
 ui.print.disabled = true;
-ui.printDetail.disabled = true;
 ui.print.addEventListener("click", printTechnicalSheet);
-ui.printDetail.addEventListener("click", printTechnicalSheet);
 
 window.addEventListener("resize", () => map.resize());
 

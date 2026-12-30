@@ -122,6 +122,32 @@ button:focus-visible, input:focus-visible { outline: 2px solid #2f88b8; outline-
   .welcome-card { padding: 24px 20px 20px; max-height: calc(100dvh - 36px); }
 }
 @media (prefers-reduced-motion: reduce) { .detail-panel { transition: none; } }
+
+@media screen and (max-width: 760px) {
+  .search-card { transition: width .55s cubic-bezier(.22,1,.36,1); }
+  .panel-menu-button { transition: opacity .25s ease, visibility .25s; }
+  .map-shell.has-detail-open .panel-menu-button { opacity: 0; }
+  .map-shell.has-detail-open .panel-menu-button { visibility: hidden; pointer-events: none; }
+  .map-shell.has-detail-open .search-card { width: calc(100% - 32px); }
+  .detail-panel {
+    top: auto; right: 0; bottom: 0; left: 0; width: 100%;
+    height: 52vh; height: 52dvh; max-height: calc(100% - 90px);
+    border: 0; border-radius: 22px 22px 0 0;
+    transform: translateY(105%); overflow: auto;
+    overscroll-behavior: contain; padding-bottom: env(safe-area-inset-bottom);
+    box-shadow: 0 -8px 28px #14382b26;
+    transition: transform .6s cubic-bezier(.22,1,.36,1), opacity .4s ease, visibility 0s .6s;
+  }
+  .detail-panel.is-open { transform: translateY(0); transition: transform .6s cubic-bezier(.22,1,.36,1), opacity .4s ease, visibility 0s; }
+  .drawer-heading { padding: 25px 20px 16px; }
+  .drawer-heading::before {
+    content: ""; position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+    width: 42px; height: 4px; border-radius: 4px; background: #ffffff80;
+  }
+}
+@media screen and (max-width: 760px) and (prefers-reduced-motion: reduce) {
+  .search-card, .panel-menu-button, .detail-panel, .detail-panel.is-open { transition: none; }
+}
 .slo-card {
   margin: 16px 20px 0;
   padding: 16px;
@@ -263,6 +289,18 @@ button:focus-visible, input:focus-visible { outline: 2px solid #2f88b8; outline-
   .drawer-heading { display: none; }
   .detail-panel { position: static; width: auto; height: auto; opacity: 1; visibility: visible; transform: none; overflow: visible; box-shadow: none; }
   .workspace { height: auto; overflow: visible; }
+}
+
+#printSheet { display: none; }
+@media print {
+  body > :not(#printSheet) { display: none !important; }
+  #printSheet { display: block !important; color: #17392d; font-family: "Segoe UI", Arial, sans-serif; }
+  #printSheet h1 { font-size: 20pt; margin: 0 0 14pt; }
+  #printSheet section { margin: 0 0 14pt; break-inside: avoid; }
+  #printSheet h2 { font-size: 13pt; border-bottom: 1px solid #b8d2c6; padding-bottom: 5pt; }
+  #printSheet .inspector-body { padding: 0; }
+  #printSheet table { width: 100%; border-collapse: collapse; }
+  #printSheet th, #printSheet td { padding: 5pt; border: 1px solid #ddd; }
 }
 
 .map-reference-label {
